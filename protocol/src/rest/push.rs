@@ -52,6 +52,11 @@ pub struct PushSettings {
     /// `NotificationSettings.global.previews` on every device.
     #[serde(default)]
     pub previews: bool,
+    /// The app ships Evre's message sounds as files ([`SOUND_FILES`],
+    /// ADR-141): its APNs pushes name the kind's sound instead of the
+    /// system's. Builds without the files leave it out.
+    #[serde(default)]
+    pub sound_files: bool,
 }
 
 const fn yes() -> bool {
@@ -65,7 +70,27 @@ impl Default for PushSettings {
             mentions: true,
             friend_requests: true,
             previews: false,
+            sound_files: false,
         }
+    }
+}
+
+/// [`PushData::sound`] for a device whose app ships the message sounds
+/// ([`PushSettings::sound_files`]); APNs then plays [`sound_file`].
+pub const SOUND_FILES: &str = "sfx";
+
+/// The sound file a push of `kind` plays on an app that ships them (the
+/// UI sounds of ADR-141, in the app's bundle): mentions and pinging
+/// replies `sfx_mention.wav`, channel messages `sfx_message.wav`, DMs,
+/// friend requests and reactions `sfx_notification.wav`; `None` (the
+/// system's sound) for the nudge and housekeeping.
+#[must_use]
+pub const fn sound_file(kind: PushKind) -> Option<&'static str> {
+    match kind {
+        PushKind::Mention | PushKind::Reply => Some("sfx_mention.wav"),
+        PushKind::Message => Some("sfx_message.wav"),
+        PushKind::Dm | PushKind::FriendRequest | PushKind::Reaction => Some("sfx_notification.wav"),
+        PushKind::Nudge | PushKind::Read | PushKind::Unknown => None,
     }
 }
 
@@ -125,6 +150,9 @@ pub enum PushKind {
     Reply,
     /// The guild owner wakes us up ("Uyandır").
     Nudge,
+    /// Someone reacted to one of our messages (ADR-109); builds before it
+    /// read it as [`Self::Unknown`] and ignore it.
+    Reaction,
     /// A kind this build does not know: ignore it.
     #[serde(other)]
     Unknown,
@@ -140,6 +168,7 @@ impl From<crate::rest::NotificationKind> for PushKind {
             K::Dm => Self::Dm,
             K::FriendRequest => Self::FriendRequest,
             K::Nudge => Self::Nudge,
+            K::Reaction => Self::Reaction,
         }
     }
 }
@@ -155,7 +184,8 @@ pub const PUSH_DATA_VERSION: &str = "1";
 /// `type`, `guildId`, `channelId`, `messageId`, `authorId`, `title`,
 /// `body`, `collapseKey` and `deepLink`; `kind` (the same as `type`),
 /// `userId` and the preview fields `author`, `channel`, `guild` and
-/// `attachments` stay for the first Android build.
+/// `attachments` stay for the first Android build. `authorAvatar` is the
+/// picture of whoever the push names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushData {
@@ -210,9 +240,26 @@ pub struct PushData {
     /// Previews only: how many files the message has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<String>,
-    /// The user's sound switch: `"0"` asks the app to show it silently.
+    /// The user's sound switch: `"0"` asks the app to show it silently;
+    /// [`SOUND_FILES`] (only to apps that ship them) plays Evre's sound of
+    /// the kind ([`sound_file`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound: Option<String>,
+    /// Previews only, [`PushKind::Reaction`]: the newest reaction's emoji
+    /// (a Unicode emoji, or `:name:`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
+    /// The picture of whoever the push is from, as the app shows them in
+    /// that place: a media path of the service
+    /// (`/v1/media/member-avatars/{guild}/{user}/{hash}` for a per-server
+    /// avatar, ADR-131, else `/v1/media/avatars/{user}/{hash}`; a webhook's
+    /// own stored avatar, never the external image it names for one
+    /// message). Absent when they have none, and wherever the push's words
+    /// do not name them (previews off in a guild message or guild
+    /// reaction), so the picture never says more than the text. Apps
+    /// before it ignore the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_avatar: Option<String>,
 }
 
 impl PushData {
@@ -237,6 +284,8 @@ impl PushData {
             guild: None,
             attachments: None,
             sound: None,
+            emoji: None,
+            author_avatar: None,
         }
     }
 
@@ -278,6 +327,12 @@ mod tests {
         assert_eq!(settings, PushSettings::default());
         assert!(settings.dms && settings.mentions && settings.friend_requests);
         assert!(!settings.previews);
+        assert!(
+            !settings.sound_files,
+            "builds before ADR-141 ship no sound files"
+        );
+        let ios: PushSettings = serde_json::from_str(r#"{"soundFiles":true}"#).unwrap();
+        assert!(ios.sound_files && ios.dms);
         let request: RegisterPushRequest =
             serde_json::from_str(r#"{"provider":"fcm","token":"abc"}"#).unwrap();
         assert_eq!(request.provider, PushProvider::Fcm);
@@ -312,5 +367,35 @@ mod tests {
         assert_eq!(old.push_type, None);
         assert_eq!(old.kind, PushKind::Dm);
         assert_eq!(PushData::from_map([("v", "1")]), None);
+    }
+
+    #[test]
+    fn the_authors_picture_is_one_optional_string() {
+        let mut data = PushData::new(PushKind::Dm);
+        assert!(
+            !data.to_map().contains_key("authorAvatar"),
+            "left out when there is none"
+        );
+        data.author_avatar = Some("/v1/media/avatars/40/0123456789abcdef".to_owned());
+        let map = data.to_map();
+        assert_eq!(map["authorAvatar"], "/v1/media/avatars/40/0123456789abcdef");
+        let back = PushData::from_map(map.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        assert_eq!(back, Some(data));
+        // A push from a server before it reads as "no picture".
+        let old = PushData::from_map([("v", "1"), ("kind", "dm")]).unwrap();
+        assert_eq!(old.author_avatar, None);
+    }
+
+    #[test]
+    fn sound_files_by_kind() {
+        assert_eq!(sound_file(PushKind::Mention), Some("sfx_mention.wav"));
+        assert_eq!(sound_file(PushKind::Reply), Some("sfx_mention.wav"));
+        assert_eq!(sound_file(PushKind::Message), Some("sfx_message.wav"));
+        for kind in [PushKind::Dm, PushKind::FriendRequest, PushKind::Reaction] {
+            assert_eq!(sound_file(kind), Some("sfx_notification.wav"));
+        }
+        for kind in [PushKind::Nudge, PushKind::Read, PushKind::Unknown] {
+            assert_eq!(sound_file(kind), None);
+        }
     }
 }

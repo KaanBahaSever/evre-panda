@@ -1,5 +1,16 @@
 //! Serde helpers shared by several wire types.
 
+/// `true`, for `#[serde(default = "…")]` on a switch that is on by default.
+pub(crate) const fn yes() -> bool {
+    true
+}
+
+/// For `skip_serializing_if` on a switch sent only when off.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+pub(crate) const fn is_true(value: &bool) -> bool {
+    *value
+}
+
 /// `u64` encoded as a decimal string, e.g. `"1234"` (JavaScript-safe).
 pub(crate) mod u64_string {
     use std::fmt;

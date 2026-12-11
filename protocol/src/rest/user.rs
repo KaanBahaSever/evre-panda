@@ -33,6 +33,25 @@ pub struct UpdateMeRequest {
     /// Removes the banner.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clear_banner: bool,
+    /// Wears this guild's tag next to the name (ADR-143), or `null` for
+    /// none. People only (`403` for bots); the caller must be a member of a
+    /// guild that has a tag (`400` on `tagGuildId` otherwise). Leaving the
+    /// guild, or the guild removing its tag, takes it off again.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "double_option"
+    )]
+    pub tag_guild_id: Option<Option<crate::Snowflake>>,
+    /// Decorative background pattern on member-list rows (ADR-182; Dolunay),
+    /// or `null` to turn it off. Clearing is always allowed; setting a
+    /// non-null pattern requires [`crate::LimitKey::CardPattern`].
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "double_option"
+    )]
+    pub card_pattern: Option<Option<String>>,
 }
 
 /// The caller's explicit consents (KVKK açık rıza, architecture.md §14,

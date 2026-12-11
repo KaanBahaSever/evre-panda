@@ -29,6 +29,9 @@ fn skip() -> Button {
 
 fn panel() -> Message {
     Message {
+        plain: false,
+        poll: None,
+        language: None,
         id: Snowflake::new(501),
         channel_id: CHANNEL,
         author_id: BOT,
@@ -52,6 +55,12 @@ fn panel() -> Message {
         ])],
         ephemeral: false,
         author: None,
+        reactions: Vec::new(),
+        embeds: Vec::new(),
+        webhook_id: None,
+        webhook_avatar_url: None,
+        gif: None,
+        system_kind: None,
     }
 }
 
@@ -132,12 +141,16 @@ fn newer_component_types_and_styles_decode_as_unknown() {
 #[test]
 fn message_requests_stay_compatible() {
     let plain = CreateMessageRequest {
+        plain: false,
+        poll: None,
         content: "selam".into(),
         nonce: None,
         attachment_ids: Vec::new(),
         reply_to: None,
         mention_replied: false,
         components: Vec::new(),
+        embeds: Vec::new(),
+        gif: None,
     };
     assert_eq!(
         serde_json::to_value(&plain).unwrap(),
@@ -160,8 +173,10 @@ fn message_requests_stay_compatible() {
         json!({"content": "yeni"})
     );
     let clear = UpdateMessageRequest {
+        plain: None,
         content: "bitti".into(),
         components: Some(Vec::new()),
+        embeds: None,
     };
     assert_eq!(
         round_trip(&clear),
@@ -227,6 +242,11 @@ fn interaction_events() {
         message: panel(),
         custom_id: "panda:skip".into(),
         user: User {
+            tag: None,
+            hd_media: false,
+            tier: Default::default(),
+            badges: Vec::new(),
+            card_pattern: None,
             id: Snowflake::new(7),
             username: "kaan".into(),
             display_name: None,
@@ -261,6 +281,8 @@ fn interaction_events() {
         components: Vec::new(),
         ephemeral: true,
         reply: Some(MessageReply {
+            plain: false,
+            voice_duration_ms: None,
             message_id: Snowflake::new(501),
             author_id: Some(BOT),
             snippet: "🐼 Şimdi çalıyor".into(),

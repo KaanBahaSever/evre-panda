@@ -160,8 +160,10 @@ queue and call Panda. Controls that change playback (skip, stop, pause,
 volume, repeat, shuffle, remove, clear, leave, and the panel's buttons)
 need you in Panda's voice channel while Panda is in one.
 
-Panda leaves on its own after 2 minutes with nobody listening and after 5
-minutes with nothing to play (`PANDA_ALONE_MINUTES`, `PANDA_IDLE_MINUTES`).
+Panda leaves on its own after 2 minutes with nobody in the voice channel
+(`PANDA_ALONE_MINUTES`); as long as at least one listener is present, it
+stays even when nothing is playing. `PANDA_IDLE_MINUTES` only applies
+when the channel is empty.
 
 ## Settings
 
@@ -183,7 +185,7 @@ environment, which wins.
 | `PANDA_LOUDNORM` | `true` | EBU R128 loudness normalisation |
 | `PANDA_BITRATE_KBPS` | plan limit | Music bitrate; the server caps it at your plan's |
 | `PANDA_ALONE_MINUTES` | `2` | Leave after this long without listeners |
-| `PANDA_IDLE_MINUTES` | `5` | Leave after this long with nothing to play |
+| `PANDA_IDLE_MINUTES` | `5` | Leave after this long with nothing to play (only when the channel is empty) |
 | `PANDA_MAX_QUEUE` | `200` | Songs in the queue at most |
 
 `RUST_LOG=debug` (an environment variable) shows more in the log.

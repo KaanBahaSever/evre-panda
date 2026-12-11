@@ -5,11 +5,11 @@ use std::fmt::Debug;
 
 use protocol::error::code;
 use protocol::{
-    ApiError, Attachment, AudioProfile, Channel, ChannelDelete, ChannelKind, ClientInfo, Device,
-    DeviceForm, Event, FieldError, GatewayMessage, Guild, GuildMemberAdd, GuildMemberRemove,
-    LimitKey, Member, Message, MessageDelete, OverwriteTarget, PermissionOverwrite, Permissions,
-    PlanId, Platform, PresenceStatus, PresenceUpdate, Role, Snowflake, StatusSetting, Timestamp,
-    Token, TypingStart, User, VoiceSettings, VoiceState,
+    ApiError, Attachment, AudioProfile, Channel, ChannelDelete, ChannelKind, ChannelNameAlign,
+    ClientInfo, Device, DeviceForm, Event, FieldError, GatewayMessage, Guild, GuildMemberAdd,
+    GuildMemberRemove, LimitKey, Member, Message, MessageDelete, OverwriteTarget,
+    PermissionOverwrite, Permissions, PlanId, Platform, PresenceStatus, PresenceUpdate, Role,
+    Snowflake, StatusSetting, Timestamp, Token, TypingStart, User, VoiceSettings, VoiceState,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -34,6 +34,11 @@ where
 
 fn user() -> User {
     User {
+        tag: None,
+        hd_media: false,
+        tier: Default::default(),
+        badges: Vec::new(),
+        card_pattern: None,
         id: USER,
         username: "baha".into(),
         display_name: Some("Baha".into()),
@@ -47,16 +52,23 @@ fn user() -> User {
 
 fn guild() -> Guild {
     Guild {
+        member_tags: true,
+        tag: None,
         id: GUILD,
         name: "Kanka".into(),
         owner_id: USER,
         plan: PlanId::Internal,
+        limits: None,
         icon: Some("fedcba9876543210".into()),
         banner: None,
         access: protocol::GuildAccess::InviteOnly,
         description: None,
         category: None,
         locale: None,
+        system_channel_id: None,
+        welcome_messages: true,
+        levels_enabled: true,
+        level_up_messages: false,
     }
 }
 
@@ -82,6 +94,7 @@ fn voice_channel() -> Channel {
             audio_profile: AudioProfile::HdVoice,
             max_bitrate_kbps: 128,
             force_push_to_talk: true,
+            path: None,
         }),
         permission_overwrites: vec![
             overwrite(),
@@ -91,6 +104,7 @@ fn voice_channel() -> Channel {
                 deny: Permissions::empty(),
             },
         ],
+        name_align: Default::default(),
     }
 }
 
@@ -105,6 +119,7 @@ fn text_channel() -> Channel {
         topic: Some("Hoş geldiniz".into()),
         voice: None,
         permission_overwrites: Vec::new(),
+        name_align: Default::default(),
     }
 }
 
@@ -123,16 +138,22 @@ fn role() -> Role {
 
 fn member() -> Member {
     Member {
+        tag: None,
         user_id: USER,
         guild_id: GUILD,
         nick: Some("kanka".into()),
         role_ids: vec![ROLE],
         joined_at: Timestamp::from_unix_millis(1_770_000_000_000),
+        avatar: None,
+        banner: None,
     }
 }
 
 fn message() -> Message {
     Message {
+        plain: false,
+        poll: None,
+        language: None,
         id: MESSAGE,
         channel_id: CHANNEL,
         author_id: USER,
@@ -140,6 +161,10 @@ fn message() -> Message {
         nonce: Some("01JAXQ5T4Z8V8Y5W3K9M2N7P6R".into()),
         edited_at: Some(Timestamp::from_unix_millis(1_780_000_000_000)),
         attachments: vec![Attachment {
+            processing: false,
+            hd: None,
+            placeholder: None,
+            voice: None,
             id: Snowflake::new(9),
             filename: "ekran.png".into(),
             content_type: Some("image/png".into()),
@@ -153,6 +178,12 @@ fn message() -> Message {
         components: Vec::new(),
         ephemeral: false,
         author: None,
+        reactions: Vec::new(),
+        embeds: Vec::new(),
+        webhook_id: None,
+        webhook_avatar_url: None,
+        gif: None,
+        system_kind: None,
     }
 }
 
@@ -174,6 +205,7 @@ fn voice_state() -> VoiceState {
         device: protocol::VoiceDevice::Desktop,
         camera: true,
         camera_source: Some(protocol::CameraSource::Phone),
+        stream: None,
     }
 }
 
@@ -535,6 +567,41 @@ fn unknown_fields_are_ignored() {
 #[test]
 fn ids_must_be_strings() {
     assert!(serde_json::from_value::<User>(json!({"id": 1, "username": "x"})).is_err());
+}
+
+#[test]
+fn channel_name_align_is_left_out_when_left() {
+    // ADR-139: older clients see nothing new for the default.
+    let json = serde_json::to_value(text_channel()).unwrap();
+    assert!(json.get("nameAlign").is_none());
+    let mut divider = text_channel();
+    divider.name = "------".into();
+    divider.name_align = ChannelNameAlign::Center;
+    let json = serde_json::to_value(&divider).unwrap();
+    assert_eq!(json["nameAlign"], "center");
+    round_trip(&divider);
+    let mut right = json.clone();
+    right["nameAlign"] = json!("right");
+    let channel: Channel = serde_json::from_value(right).unwrap();
+    assert_eq!(channel.name_align, ChannelNameAlign::Right);
+    // A value from a newer server falls back to the usual place.
+    let mut newer = json;
+    newer["nameAlign"] = json!("justify");
+    let channel: Channel = serde_json::from_value(newer).unwrap();
+    assert_eq!(channel.name_align, ChannelNameAlign::Left);
+    // The PATCH body carries it only when set.
+    let patch = protocol::rest::UpdateChannelRequest {
+        name_align: Some(ChannelNameAlign::Right),
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::to_value(&patch).unwrap(),
+        json!({"nameAlign": "right"})
+    );
+    assert_eq!(
+        serde_json::to_value(protocol::rest::UpdateChannelRequest::default()).unwrap(),
+        json!({})
+    );
 }
 
 #[test]

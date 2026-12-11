@@ -93,8 +93,66 @@ impl CameraSource {
     }
 }
 
-/// Suffix of a camera companion's LiveKit identity (`<userId>#cam`).
+/// Suffix of a camera companion's LiveKit identity (`<userId>#cam`). Since
+/// ADR-150 the same identity is also the phone's *screen* companion (the
+/// phone's screen as the person's stream, contract `p2p-streams.md` §3.7).
 pub const CAMERA_IDENTITY_SUFFIX: &str = "#cam";
+
+/// How a screen share travels (ADR-150, contract `p2p-streams.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StreamMode {
+    /// Through the server's SFU (LiveKit `screen_share` tracks): the
+    /// person's `server_stream` key.
+    Server,
+    /// Directly from the sharer's device to each viewer's (one WebRTC peer
+    /// connection per viewer; the server only relays the signalling).
+    P2p,
+    /// A mode introduced after this build: draw the tile as "güncelle".
+    #[serde(other)]
+    Unknown,
+}
+
+impl StreamMode {
+    /// The wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Server => "server",
+            Self::P2p => "p2p",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// A person's screen share as clients since ADR-150 draw it
+/// ([`VoiceState::stream`]). One per person and room, whichever mode and
+/// device it comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamInfo {
+    /// Server or direct.
+    pub mode: StreamMode,
+    /// The person's phone shares its screen for this (desktop) connection
+    /// (contract `p2p-streams.md` §3.7): a server share is then the
+    /// `screen_share` track of `<userId>#cam`, a P2P share's sharer
+    /// endpoint the phone. `false`: this connection itself shares.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub companion: bool,
+    /// The share carries its audio (P2P: what the sharer said; server
+    /// shares: not said, the SFU's tracks tell).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub audio: bool,
+    /// The picture's width in pixels, if the sharer said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// The picture's height in pixels, if the sharer said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// When it went live (server clock).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
+}
 
 /// A user's voice connection state in a guild.
 ///
@@ -172,9 +230,40 @@ pub struct VoiceState {
     /// Where the camera video comes from, while `camera`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_source: Option<CameraSource>,
+    /// The person's screen share in this room, any mode (ADR-150): what
+    /// clients since then draw a stream tile from. `streaming` stays the
+    /// older clients' flag and is `true` only for a server share of this
+    /// connection's own identity (the one they can watch); a P2P share or
+    /// a phone companion's share leaves it `false`, so 0.9.8 and older
+    /// draw no tile for it. Absent while nobody shares and from older
+    /// servers (then `streaming` alone says a server share runs). A value
+    /// that does not decode is dropped.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::model::tag::lenient"
+    )]
+    pub stream: Option<StreamInfo>,
 }
 
 impl VoiceState {
+    /// The share in this room as a client since ADR-150 sees it: `stream`,
+    /// or a server share of the connection itself when only `streaming`
+    /// says so (older servers).
+    #[must_use]
+    pub fn shown_stream(&self) -> Option<StreamInfo> {
+        self.stream.or_else(|| {
+            self.streaming.then_some(StreamInfo {
+                mode: StreamMode::Server,
+                companion: false,
+                audio: false,
+                width: None,
+                height: None,
+                since: self.streaming_since,
+            })
+        })
+    }
+
     /// The LiveKit identity of `user_id`'s phone camera companion.
     #[must_use]
     pub fn camera_identity(user_id: Snowflake) -> String {

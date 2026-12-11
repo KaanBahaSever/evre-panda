@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::model::{ChannelKind, PermissionOverwrite, VoiceSettings};
+use crate::model::{ChannelKind, ChannelNameAlign, PermissionOverwrite, VoiceSettings};
 use crate::serde_util::double_option;
 use crate::snowflake::Snowflake;
 
@@ -32,6 +32,10 @@ pub struct CreateChannelRequest {
     /// Initial overwrites.
     #[serde(default)]
     pub permission_overwrites: Option<Vec<PermissionOverwrite>>,
+    /// Where the name sits in the channel list (ADR-139; not for
+    /// categories); default `left`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_align: Option<ChannelNameAlign>,
 }
 
 /// `PATCH /v1/channels/{channel}` (needs `MANAGE_CHANNELS` in the channel;
@@ -66,6 +70,10 @@ pub struct UpdateChannelRequest {
     /// Replaces all overwrites.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_overwrites: Option<Vec<PermissionOverwrite>>,
+    /// New name alignment in the channel list (ADR-139; not for
+    /// categories).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_align: Option<ChannelNameAlign>,
 }
 
 /// One entry of `PATCH /v1/guilds/{guild}/channels` (needs

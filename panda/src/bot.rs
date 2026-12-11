@@ -482,22 +482,40 @@ async fn handle(
                     return Some(text::media_error(lang, &reason));
                 }
             };
-            let track = Track {
-                id: next_id(),
-                title: found.title,
-                source: found.source,
-                link: found.link,
-                duration: found.duration,
-                live: found.live,
-                requester: message.author_id,
-                requester_name: bot.cache().display_name(guild_id, message.author_id),
-                text_channel: message.channel_id,
-            };
-            let shown = track.clone();
-            match player.play(track, caller).await {
-                Ok(Queued::Now) => None,
-                Ok(Queued::At(position)) => Some(text::queued(lang, &shown, position)),
-                Err(Refusal(reason)) => Some(reason),
+            let requester_name = bot.cache().display_name(guild_id, message.author_id);
+            let mut tracks: Vec<Track> = found
+                .tracks
+                .into_iter()
+                .map(|item| Track {
+                    id: next_id(),
+                    title: item.title,
+                    source: item.source,
+                    link: item.link,
+                    duration: item.duration,
+                    live: item.live,
+                    requester: message.author_id,
+                    requester_name: requester_name.clone(),
+                    text_channel: message.channel_id,
+                })
+                .collect();
+            if tracks.len() == 1 {
+                let track = tracks.pop().unwrap();
+                let shown = track.clone();
+                match player.play(track, caller).await {
+                    Ok(Queued::Now) => None,
+                    Ok(Queued::At(position)) => Some(text::queued(lang, &shown, position)),
+                    Err(Refusal(reason)) => Some(reason),
+                }
+            } else {
+                match player.play_many(tracks, caller).await {
+                    Ok(queued) => Some(text::queued_playlist(
+                        lang,
+                        found.title.as_deref(),
+                        queued.added,
+                        queued.truncated || found.truncated,
+                    )),
+                    Err(Refusal(reason)) => Some(reason),
+                }
             }
         }
         Cmd::Skip => Some(match player.skip().await {

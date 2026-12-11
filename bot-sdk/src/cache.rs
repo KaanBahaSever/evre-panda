@@ -347,6 +347,11 @@ pub(crate) mod tests {
 
     pub(crate) fn user(id: u64, name: &str) -> User {
         User {
+            tag: None,
+            hd_media: false,
+            tier: Default::default(),
+            badges: Vec::new(),
+            card_pattern: None,
             id: Snowflake::new(id),
             username: name.into(),
             display_name: None,
@@ -361,11 +366,14 @@ pub(crate) mod tests {
     fn member(guild: u64, user: &User) -> GuildMember {
         GuildMember {
             member: Member {
+                tag: None,
                 user_id: user.id,
                 guild_id: Snowflake::new(guild),
                 nick: None,
                 role_ids: Vec::new(),
                 joined_at: Timestamp::from_unix_millis(1),
+                avatar: None,
+                banner: None,
             },
             user: user.clone(),
         }
@@ -382,22 +390,30 @@ pub(crate) mod tests {
             topic: None,
             voice: None,
             permission_overwrites: Vec::new(),
+            name_align: Default::default(),
         }
     }
 
     pub(crate) fn snapshot(guild: u64, members: &[&User]) -> GuildSnapshot {
         GuildSnapshot {
             guild: Guild {
+                member_tags: true,
+                tag: None,
                 id: Snowflake::new(guild),
                 name: "Bizim Sunucu".into(),
                 owner_id: members[0].id,
                 plan: PlanId::Internal,
+                limits: None,
                 icon: None,
                 banner: None,
                 access: protocol::GuildAccess::InviteOnly,
                 description: None,
                 category: None,
                 locale: None,
+                system_channel_id: None,
+                welcome_messages: true,
+                levels_enabled: true,
+                level_up_messages: false,
             },
             channels: vec![
                 channel(guild, 10, ChannelKind::Text),
@@ -416,6 +432,7 @@ pub(crate) mod tests {
             read_states: Vec::new(),
             open_reports: 0,
             pending_join_requests: 0,
+            emojis: Vec::new(),
         }
     }
 
@@ -437,6 +454,7 @@ pub(crate) mod tests {
             device: protocol::VoiceDevice::Desktop,
             camera: false,
             camera_source: None,
+            stream: None,
         }
     }
 

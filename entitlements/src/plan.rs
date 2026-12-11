@@ -1,4 +1,9 @@
-//! The plan catalog (architecture.md §12.1).
+//! The per-guild plan catalog (architecture.md §12.1), superseded by the
+//! personal plans and the standard community (§12.2, ADR-142, ADR-146).
+//! `PlanId` stays on the wire (`Guild.plan`) for the released clients that
+//! read it: `internal` for a guild with the operator's unlimited exception,
+//! `free` for every other. Its numbers below are a fixed historical table
+//! (the per-guild rows as revised on 2026-11-11), read by tests only.
 
 use std::fmt;
 
@@ -65,96 +70,100 @@ impl PlanId {
         }
     }
 
-    /// The plan's base entitlements, before overrides and add-ons.
+    /// The plan's base entitlements, before overrides and add-ons: the
+    /// historical per-guild table (§12.1 as revised on 2026-11-11). Nothing
+    /// enforces these any more (ADR-146).
     #[must_use]
     pub fn entitlements(self) -> Entitlements {
-        use StreamResolution::{P720, P1080, P1440, P2160, Source};
-        // The phone camera companion (ADR-076): the same on every plan for
-        // now.
-        const CAMERA: StreamQuality = StreamQuality::new(P720, 30);
-
-        match self {
-            Self::Free => Entitlements {
-                max_members: Limit::Max(10),
-                max_concurrent_voice: Limit::Max(4),
-                max_voice_bitrate_kbps: 64,
-                // No bots on Free, so no music bitrate either.
-                max_music_bitrate_kbps: 0,
-                max_bots: Limit::Max(0),
-                max_stream: StreamLimit::new(StreamQuality::new(P720, 30)),
-                max_concurrent_streams: Limit::Max(1),
-                max_file_size_bytes: Limit::Max(8 * MIB),
-                storage_quota_bytes: Limit::Max(250 * MIB),
-                custom_emoji_slots: Limit::Max(10),
-                audit_log_retention_days: Limit::Max(7),
-                vanity_invite: false,
-                max_camera: CAMERA,
-            },
-            Self::Standard => Entitlements {
-                max_members: Limit::Max(150),
-                max_concurrent_voice: Limit::Max(25),
-                max_voice_bitrate_kbps: 96,
-                max_music_bitrate_kbps: 192,
-                max_bots: Limit::Max(3),
-                max_stream: StreamLimit::new(StreamQuality::new(P1080, 60)),
-                max_concurrent_streams: Limit::Max(2),
-                max_file_size_bytes: Limit::Max(25 * MIB),
-                storage_quota_bytes: Limit::Max(2 * GIB),
-                custom_emoji_slots: Limit::Max(50),
-                audit_log_retention_days: Limit::Max(30),
-                vanity_invite: false,
-                max_camera: CAMERA,
-            },
-            Self::Pro => Entitlements {
-                max_members: Limit::Max(500),
-                max_concurrent_voice: Limit::Max(75),
-                max_voice_bitrate_kbps: 128,
-                max_music_bitrate_kbps: 256,
-                max_bots: Limit::Max(10),
-                max_stream: StreamLimit::new(StreamQuality::new(P1440, 60)),
-                max_concurrent_streams: Limit::Max(5),
-                max_file_size_bytes: Limit::Max(50 * MIB),
-                storage_quota_bytes: Limit::Max(10 * GIB),
-                custom_emoji_slots: Limit::Max(150),
-                audit_log_retention_days: Limit::Max(90),
-                vanity_invite: true,
-                max_camera: CAMERA,
-            },
-            Self::Community => Entitlements {
-                max_members: Limit::Max(2_000),
-                max_concurrent_voice: Limit::Max(200),
-                max_voice_bitrate_kbps: 256,
-                max_music_bitrate_kbps: 256,
-                max_bots: Limit::Max(25),
-                max_stream: StreamLimit::new(StreamQuality::new(P1440, 60))
-                    .or(StreamQuality::new(P2160, 30)),
-                max_concurrent_streams: Limit::Max(10),
-                max_file_size_bytes: Limit::Max(100 * MIB),
-                storage_quota_bytes: Limit::Max(25 * GIB),
-                custom_emoji_slots: Limit::Max(300),
-                audit_log_retention_days: Limit::Max(365),
-                vanity_invite: true,
-                max_camera: CAMERA,
-            },
-            Self::Internal => Entitlements {
-                max_members: Limit::Unlimited,
-                max_concurrent_voice: Limit::Unlimited,
-                // "256+" in §12.1: allow up to what Opus can encode.
-                max_voice_bitrate_kbps: OPUS_MAX_BITRATE_KBPS,
-                max_music_bitrate_kbps: OPUS_MAX_BITRATE_KBPS,
-                max_bots: Limit::Unlimited,
-                // "Source / 4K60": native resolution (4K included) up to 60 fps.
-                max_stream: StreamLimit::new(StreamQuality::new(Source, 60)),
-                max_concurrent_streams: Limit::Unlimited,
-                // "Very large (e.g. 10 GB), disk-bound".
-                max_file_size_bytes: Limit::Max(10 * GIB),
-                // "Disk-bound": no plan limit, only physical disk space.
-                storage_quota_bytes: Limit::Unlimited,
-                custom_emoji_slots: Limit::Unlimited,
-                audit_log_retention_days: Limit::Unlimited,
-                vanity_invite: true,
-                max_camera: CAMERA,
-            },
+        use Limit::{Max, Unlimited};
+        use StreamResolution::{P720, P1080, P1440, Source};
+        let q = StreamQuality::new;
+        let (members, voice, voice_kbps, music_kbps, bots, stream, streams) = match self {
+            Self::Free => (Max(25), Max(10), 64, 0, Max(0), q(P720, 30), Max(1)),
+            Self::Standard => (Max(150), Max(25), 96, 192, Max(3), q(P1080, 60), Max(2)),
+            Self::Pro => (Max(500), Max(75), 128, 256, Max(10), q(P1440, 60), Max(5)),
+            Self::Community => (
+                Max(2_000),
+                Max(200),
+                256,
+                256,
+                Max(25),
+                q(P1440, 60),
+                Max(10),
+            ),
+            Self::Internal => (
+                Unlimited,
+                Unlimited,
+                OPUS_MAX_BITRATE_KBPS,
+                OPUS_MAX_BITRATE_KBPS,
+                Unlimited,
+                q(Source, 60),
+                Unlimited,
+            ),
+        };
+        let (viewers, file, storage, emoji, audit, owned) = match self {
+            Self::Free => (
+                Max(5),
+                Max(8 * MIB),
+                Max(250 * MIB),
+                Max(10),
+                Max(7),
+                Max(3),
+            ),
+            Self::Standard => (Max(15), Max(25 * MIB), Max(GIB), Max(50), Max(30), Max(5)),
+            Self::Pro => (
+                Max(40),
+                Max(50 * MIB),
+                Max(3 * GIB),
+                Max(150),
+                Max(90),
+                Max(10),
+            ),
+            Self::Community => (
+                Max(50),
+                Max(100 * MIB),
+                Max(10 * GIB),
+                Max(300),
+                Max(365),
+                Max(25),
+            ),
+            Self::Internal => (
+                Unlimited,
+                Max(10 * GIB),
+                Unlimited,
+                Unlimited,
+                Unlimited,
+                Unlimited,
+            ),
+        };
+        let from_pro = matches!(self, Self::Pro | Self::Community | Self::Internal);
+        let paid = !matches!(self, Self::Free);
+        Entitlements {
+            max_members: members,
+            max_concurrent_voice: voice,
+            max_voice_bitrate_kbps: voice_kbps,
+            max_music_bitrate_kbps: music_kbps,
+            max_bots: bots,
+            max_stream: StreamLimit::new(stream),
+            max_concurrent_streams: streams,
+            max_stream_viewers: viewers,
+            max_file_size_bytes: file,
+            storage_quota_bytes: storage,
+            custom_emoji_slots: emoji,
+            audit_log_retention_days: audit,
+            vanity_invite: from_pro,
+            guild_banner: from_pro,
+            translation: paid,
+            max_camera: q(P720, 30),
+            hd_media: from_pro,
+            profile_banner: paid,
+            guild_profile: paid,
+            member_tag: true,
+            external_emoji: paid,
+            server_stream: paid,
+            max_owned_guilds: owned,
+            tag_styling: paid,
+            card_pattern: paid,
         }
     }
 }
@@ -205,6 +214,26 @@ mod tests {
         assert_eq!(prices, [Some(0), Some(400), Some(1_000), Some(2_500), None]);
         assert_eq!(PlanId::Pro.plan().entitlements, PlanId::Pro.entitlements());
         assert_eq!(PlanId::Pro.plan().id, PlanId::Pro);
+    }
+
+    #[test]
+    fn guild_banners_from_pro_up() {
+        let allowed: Vec<_> = PlanId::ALL
+            .iter()
+            .map(|p| p.entitlements().guild_banner)
+            .collect();
+        assert_eq!(allowed, [false, false, true, true, true]);
+    }
+
+    #[test]
+    fn translation_from_the_second_tier_up() {
+        let allowed: Vec<_> = PlanId::ALL
+            .iter()
+            .map(|p| p.entitlements().translation)
+            .collect();
+        assert_eq!(allowed, [false, true, true, true, true]);
+        assert!(PlanId::Internal.entitlements().check_translation().is_ok());
+        assert!(PlanId::Free.entitlements().check_translation().is_err());
     }
 
     #[test]

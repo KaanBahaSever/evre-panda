@@ -28,6 +28,8 @@
 pub mod deeplink;
 pub mod error;
 pub mod gateway;
+mod lenient;
+pub mod levels;
 pub mod locale;
 pub mod model;
 pub mod permissions;
@@ -36,21 +38,39 @@ mod serde_util;
 pub mod snowflake;
 pub mod timestamp;
 
-pub use entitlements::{LimitKey, PlanId};
+pub use entitlements::{
+    Entitlements, Limit, LimitKey, Overrides, PlanId, StreamLimit, StreamQuality, StreamResolution,
+    TierId,
+};
 pub use error::{ApiError, FieldError};
 pub use gateway::{
-    ChannelDelete, ClientInfo, DmDelete, Event, GATEWAY_VERSION, GatewayMessage, GuildDelete,
-    GuildMemberAdd, GuildMemberRemove, GuildRoleDelete, JoinRequestCount, JoinRequestUpdate,
-    MessageDelete, Nudge, PresenceUpdate, RelationshipRemove, Token, TypingStart,
+    AttachmentTranscript, ChannelDelete, ClientInfo, DmDelete, Event, GATEWAY_VERSION,
+    GatewayMessage, GuildDelete, GuildEmojisUpdate, GuildMemberAdd, GuildMemberRemove,
+    GuildRoleDelete, GuildTagUpdate, JoinRequestCount, JoinRequestUpdate, MessageDelete,
+    MessagePollVote, MessageReaction, MessageReactionRemoveAll, MessageReactionRemoveEmoji, Nudge,
+    P2pEndReason, P2pSignal, P2pSignalKind, PresenceUpdate, RelationshipRemove, Token, TypingStart,
+};
+pub use gateway::{
+    DirectCloseReason, DirectSignal, DirectSignalKind, VoiceResetReason, VoiceRoomReset,
 };
 pub use locale::Locale;
 pub use model::{
-    Attachment, AudioProfile, Channel, ChannelKind, Device, DeviceForm, DmChannel, Guild,
-    GuildAccess, GuildCategory, Invite, Member, Message, OverwriteTarget, PermissionOverwrite,
-    Platform, PresenceStatus, Relationship, RelationshipKind, Role, StatusSetting, User,
-    VoiceSettings, VoiceState,
+    AllowedMentions, Embed, EmbedAuthor, EmbedField, EmbedFooter, EmbedMedia, MentionParse,
 };
-pub use model::{CAMERA_IDENTITY_SUFFIX, CameraSource, VoiceDevice};
+pub use model::{
+    Attachment, AudioProfile, BadgeId, CARD_PATTERNS, Channel, ChannelKind, ChannelNameAlign,
+    Device, DeviceForm, DmChannel, Guild, GuildAccess, GuildCategory, Invite, Member, Message,
+    MessageSystemKind, OverwriteTarget, PermissionOverwrite, Platform, PresenceStatus, Reaction,
+    ReactionEmoji, Relationship, RelationshipKind, Role, StatusSetting, User, VoicePath,
+    VoiceSettings, VoiceState, is_valid_card_pattern,
+};
+pub use model::{CAMERA_IDENTITY_SUFFIX, CameraSource, StreamInfo, StreamMode, VoiceDevice};
+pub use model::{CreatePoll, CreatePollAnswer, HdImage, Poll, PollAnswer, PollResult, VoiceInfo};
+pub use model::{CustomEmoji, EmojiToken, Gif, GifMedia};
+pub use model::{
+    GuildTag, MAX_TAG_GRAPHEMES, MIN_TAG_CONTRAST, TagFont, TagGradient, TagShape, TagStyle,
+    WornTag,
+};
 pub use permissions::Permissions;
 pub use snowflake::{Snowflake, SnowflakeGenerator};
 pub use timestamp::Timestamp;

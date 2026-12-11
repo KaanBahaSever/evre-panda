@@ -12,6 +12,9 @@ const ORIGINAL: Snowflake = Snowflake::new(500);
 
 fn reply_message(reply: MessageReply) -> Message {
     Message {
+        plain: false,
+        poll: None,
+        language: None,
         id: Snowflake::new(501),
         channel_id: CHANNEL,
         author_id: Snowflake::new(201),
@@ -24,6 +27,12 @@ fn reply_message(reply: MessageReply) -> Message {
         components: Vec::new(),
         ephemeral: false,
         author: None,
+        reactions: Vec::new(),
+        embeds: Vec::new(),
+        webhook_id: None,
+        webhook_avatar_url: None,
+        gif: None,
+        system_kind: None,
     }
 }
 
@@ -37,6 +46,8 @@ fn round_trip(message: &Message) -> Value {
 #[test]
 fn reply_json_shape() {
     let message = reply_message(MessageReply {
+        plain: false,
+        voice_duration_ms: None,
         message_id: ORIGINAL,
         author_id: Some(AUTHOR),
         snippet: "akşam 9'da CS".into(),
@@ -106,12 +117,16 @@ fn reply_fields_may_be_left_out() {
 #[test]
 fn create_message_request_with_and_without_a_reply() {
     let plain = CreateMessageRequest {
+        plain: false,
+        poll: None,
         content: "selam".into(),
         nonce: Some("n".into()),
         attachment_ids: Vec::new(),
         reply_to: None,
         mention_replied: false,
         components: Vec::new(),
+        embeds: Vec::new(),
+        gif: None,
     };
     // Older servers see exactly the old body.
     assert_eq!(

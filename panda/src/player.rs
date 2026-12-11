@@ -5,8 +5,9 @@
 //! pushes PCM into the voice track (paced by the SDK's audio queue). When a
 //! song ends the next one starts from its prefetched decoder, so there is
 //! no gap. A failing song is tried once more (from where it broke off),
-//! then skipped. A supervisor leaves the channel after a while alone or
-//! with nothing to play.
+//! then skipped. A supervisor leaves the channel after a while with nobody
+//! listening (while at least one person is in the channel, Panda stays even
+//! when nothing is playing).
 //!
 //! Each song gets a now-playing panel with buttons ([`panel`]) where it was
 //! asked for. A panel task posts it, edits it when what it shows changes
@@ -46,6 +47,17 @@ pub enum Queued {
     Now,
     /// It waits at this 1-based position.
     At(usize),
+}
+
+/// What `!çal` did for a playlist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueuedPlaylist {
+    /// How many songs started playing or entered the queue.
+    pub added: usize,
+    /// Whether the first song started playing right away.
+    pub started: bool,
+    /// Whether some songs did not fit because the queue reached its limit.
+    pub truncated: bool,
 }
 
 /// Why something could not be done; the text is the reply.
@@ -206,27 +218,7 @@ impl Player {
         let inner = &self.inner;
         let mut state = inner.state.lock().await;
         state.text_channel = Some(track.text_channel);
-        let idle = state.current.is_none() && state.queue.is_empty();
-        let in_voice = state
-            .voice
-            .as_ref()
-            .is_some_and(VoiceConnection::is_connected);
-        match (in_voice, caller_channel) {
-            (false, None) => {
-                return Err(Refusal::new(strings(inner.config.lang).voice_first_call));
-            }
-            (false, Some(channel)) => inner.connect(&mut state, channel).await?,
-            (true, Some(channel))
-                if idle
-                    && state
-                        .voice
-                        .as_ref()
-                        .is_some_and(|v| v.channel_id() != channel) =>
-            {
-                inner.connect(&mut state, channel).await?;
-            }
-            (true, _) => {}
-        }
+        inner.ensure_voice(&mut state, caller_channel).await?;
         if state.current.is_none() {
             state.queue.push_front(track);
             inner.start_next(&mut state);
@@ -242,6 +234,58 @@ impl Player {
         inner.prefetch_if_due(&mut state);
         inner.panel_refresh();
         Ok(Queued::At(position))
+    }
+
+    /// Queues every song of a playlist (as many as fit), starting the first
+    /// one right away if nothing is playing.
+    pub async fn play_many(
+        &self,
+        tracks: Vec<Track>,
+        caller_channel: Option<Snowflake>,
+    ) -> Result<QueuedPlaylist, Refusal> {
+        let inner = &self.inner;
+        let mut state = inner.state.lock().await;
+        if let Some(first) = tracks.first() {
+            state.text_channel = Some(first.text_channel);
+        }
+        inner.ensure_voice(&mut state, caller_channel).await?;
+        let mut iter = tracks.into_iter();
+        let mut added = 0;
+        let mut started = false;
+        let mut truncated = false;
+        if state.current.is_none()
+            && let Some(first) = iter.next()
+        {
+            state.queue.push_front(first);
+            inner.start_next(&mut state);
+            added += 1;
+            started = true;
+        }
+        for track in iter {
+            match state.queue.push(track) {
+                Ok(_) => added += 1,
+                Err(QueueFull(max)) => {
+                    if added == 0 {
+                        let lang = inner.config.lang;
+                        return Err(Refusal::new(fill(
+                            strings(lang).queue_full,
+                            &[("songs", &lang::songs(lang, max))],
+                        )));
+                    }
+                    truncated = true;
+                    break;
+                }
+            }
+        }
+        if !started || added > 1 {
+            inner.prefetch_if_due(&mut state);
+            inner.panel_refresh();
+        }
+        Ok(QueuedPlaylist {
+            added,
+            started,
+            truncated,
+        })
     }
 
     /// `!gel`: joins (or moves to) a channel and plays on. While Panda plays
@@ -597,8 +641,10 @@ impl Inner {
     /// Takes the buttons off a panel whose song is over.
     async fn strip(&self, old: PanelMessage) {
         let request = UpdateMessageRequest {
+            plain: None,
             content: panel::ended(&old.content),
             components: Some(Vec::new()),
+            embeds: None,
         };
         if let Err(error) = self
             .bot
@@ -652,8 +698,10 @@ impl Inner {
                     return;
                 }
                 let request = UpdateMessageRequest {
+                    plain: None,
                     content: content.clone(),
                     components: Some(components.clone()),
+                    embeds: None,
                 };
                 match self
                     .bot
@@ -720,6 +768,34 @@ impl Inner {
         }
     }
 
+    /// Ensures Panda is in voice, joining `caller_channel` when not connected
+    /// or when idle in another channel.
+    async fn ensure_voice(
+        &self,
+        state: &mut MutexGuard<'_, State>,
+        caller_channel: Option<Snowflake>,
+    ) -> Result<(), Refusal> {
+        let idle = state.current.is_none() && state.queue.is_empty();
+        let in_voice = state
+            .voice
+            .as_ref()
+            .is_some_and(VoiceConnection::is_connected);
+        match (in_voice, caller_channel) {
+            (false, None) => Err(Refusal::new(strings(self.config.lang).voice_first_call)),
+            (false, Some(channel)) => self.connect(state, channel).await,
+            (true, Some(channel))
+                if idle
+                    && state
+                        .voice
+                        .as_ref()
+                        .is_some_and(|v| v.channel_id() != channel) =>
+            {
+                self.connect(state, channel).await
+            }
+            (true, _) => Ok(()),
+        }
+    }
+
     /// Joins `channel`, leaving any other first.
     async fn connect(
         &self,
@@ -774,11 +850,8 @@ impl Inner {
         if state.current.is_some() || state.voice.is_none() {
             return;
         }
-        match state.queue.pop_next() {
-            Some(track) => self.start_track(state, track, 0, Duration::ZERO),
-            None => {
-                state.idle_since.get_or_insert_with(Instant::now);
-            }
+        if let Some(track) = state.queue.pop_next() {
+            self.start_track(state, track, 0, Duration::ZERO);
         }
     }
 
@@ -978,8 +1051,9 @@ impl Inner {
         self.panel_refresh();
     }
 
-    /// Every few seconds: leave after a while alone or with nothing to
-    /// play, and notice a lost voice connection.
+    /// Every few seconds: leave after a while when nobody is in the voice
+    /// channel, and notice a lost voice connection. While at least one
+    /// listener is in the channel, Panda stays even when nothing is playing.
     async fn supervise(self: Arc<Self>) {
         let mut state = self.state.lock().await;
         let Some(voice) = &state.voice else { return };
@@ -1002,10 +1076,24 @@ impl Inner {
             .into_iter()
             .filter(|id| !cache.user(*id).is_some_and(|user| user.bot))
             .count();
+        let idle = state.current.is_none() && state.queue.is_empty();
         let now = Instant::now();
-        if listeners == 0 {
-            let since = *state.alone_since.get_or_insert(now);
-            if now.duration_since(since) >= self.config.alone_timeout {
+        let State {
+            alone_since,
+            idle_since,
+            ..
+        } = &mut *state;
+        let leave = check_leave(
+            listeners,
+            idle,
+            now,
+            self.config.alone_timeout,
+            self.config.idle_timeout,
+            alone_since,
+            idle_since,
+        );
+        match leave {
+            Some(LeaveReason::Alone) => {
                 log::info!("guild {}: alone, leaving", self.guild_id);
                 self.stop_current(&mut state);
                 state.queue.clear();
@@ -1013,23 +1101,206 @@ impl Inner {
                 self.disconnect(&mut state).await;
                 self.say_in(&state, strings(self.config.lang).alone_leaving);
                 self.panel_refresh();
-                return;
             }
-        } else {
-            state.alone_since = None;
-        }
-        if state.current.is_none() && state.queue.is_empty() {
-            let since = *state.idle_since.get_or_insert(now);
-            if now.duration_since(since) >= self.config.idle_timeout {
-                log::info!("guild {}: idle, leaving", self.guild_id);
+            Some(LeaveReason::Idle) => {
+                log::info!("guild {}: empty and idle, leaving", self.guild_id);
                 self.disconnect(&mut state).await;
                 self.say_in(
                     &state,
                     self.with_prefix(strings(self.config.lang).idle_leaving),
                 );
             }
-        } else {
-            state.idle_since = None;
+            None => {}
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeaveReason {
+    Alone,
+    Idle,
+}
+
+/// Decides whether Panda should leave voice now, updating the leave timers.
+///
+/// While at least one human listener is in the channel, Panda never leaves
+/// on its own (even with nothing playing), and both timers stay cleared.
+fn check_leave(
+    listeners: usize,
+    idle: bool,
+    now: Instant,
+    alone_timeout: Duration,
+    idle_timeout: Duration,
+    alone_since: &mut Option<Instant>,
+    idle_since: &mut Option<Instant>,
+) -> Option<LeaveReason> {
+    if listeners > 0 {
+        *alone_since = None;
+        *idle_since = None;
+        return None;
+    }
+    let since = *alone_since.get_or_insert(now);
+    if now.duration_since(since) >= alone_timeout {
+        return Some(LeaveReason::Alone);
+    }
+    if idle {
+        let since = *idle_since.get_or_insert(now);
+        if now.duration_since(since) >= idle_timeout {
+            return Some(LeaveReason::Idle);
+        }
+    } else {
+        *idle_since = None;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stays_in_channel_when_anyone_is_present_even_if_idle() {
+        let start = Instant::now();
+        let alone = Duration::from_secs(120);
+        let idle = Duration::from_secs(300);
+        let mut alone_since = None;
+        let mut idle_since = None;
+
+        // One listener, nothing playing, hours pass -> never leaves.
+        for secs in [0, 60, 300, 3600, 86_400] {
+            let result = check_leave(
+                1,
+                true,
+                start + Duration::from_secs(secs),
+                alone,
+                idle,
+                &mut alone_since,
+                &mut idle_since,
+            );
+            assert_eq!(result, None);
+            assert_eq!(alone_since, None);
+            assert_eq!(idle_since, None);
+        }
+    }
+
+    #[test]
+    fn leaves_when_channel_is_empty() {
+        let start = Instant::now();
+        let alone = Duration::from_secs(120);
+        let idle = Duration::from_secs(300);
+        let mut alone_since = None;
+        let mut idle_since = None;
+
+        // Empty channel while playing -> leaves after alone_timeout.
+        assert_eq!(
+            check_leave(0, false, start, alone, idle, &mut alone_since, &mut idle_since),
+            None
+        );
+        assert_eq!(
+            check_leave(
+                0,
+                false,
+                start + Duration::from_secs(119),
+                alone,
+                idle,
+                &mut alone_since,
+                &mut idle_since
+            ),
+            None
+        );
+        assert_eq!(
+            check_leave(
+                0,
+                false,
+                start + Duration::from_secs(120),
+                alone,
+                idle,
+                &mut alone_since,
+                &mut idle_since
+            ),
+            Some(LeaveReason::Alone)
+        );
+    }
+
+    #[test]
+    fn listener_returning_resets_timers() {
+        let start = Instant::now();
+        let alone = Duration::from_secs(120);
+        let idle = Duration::from_secs(30);
+        let mut alone_since = None;
+        let mut idle_since = None;
+
+        // Empty and idle for 20s -> timers armed, not yet elapsed.
+        assert_eq!(
+            check_leave(0, true, start, alone, idle, &mut alone_since, &mut idle_since),
+            None
+        );
+        assert_eq!(
+            check_leave(
+                0,
+                true,
+                start + Duration::from_secs(20),
+                alone,
+                idle,
+                &mut alone_since,
+                &mut idle_since
+            ),
+            None
+        );
+        assert!(alone_since.is_some() && idle_since.is_some());
+
+        // Someone joins -> both timers clear, Panda stays even after idle timeout passes.
+        assert_eq!(
+            check_leave(
+                1,
+                true,
+                start + Duration::from_secs(25),
+                alone,
+                idle,
+                &mut alone_since,
+                &mut idle_since
+            ),
+            None
+        );
+        assert_eq!(alone_since, None);
+        assert_eq!(idle_since, None);
+
+        // They leave at t=100s -> idle timeout (shorter than alone) counts fresh from t=100s.
+        assert_eq!(
+            check_leave(
+                0,
+                true,
+                start + Duration::from_secs(100),
+                alone,
+                idle,
+                &mut alone_since,
+                &mut idle_since
+            ),
+            None
+        );
+        assert_eq!(
+            check_leave(
+                0,
+                true,
+                start + Duration::from_secs(129),
+                alone,
+                idle,
+                &mut alone_since,
+                &mut idle_since
+            ),
+            None
+        );
+        assert_eq!(
+            check_leave(
+                0,
+                true,
+                start + Duration::from_secs(130),
+                alone,
+                idle,
+                &mut alone_since,
+                &mut idle_since
+            ),
+            Some(LeaveReason::Idle)
+        );
     }
 }

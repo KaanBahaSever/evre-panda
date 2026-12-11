@@ -3,7 +3,9 @@
 //! An image is uploaded as a raw body with `PUT` and identified afterwards
 //! by a content hash ([`User::avatar`](crate::User::avatar) and friends).
 //! Its public URL is `{base}/v1/media/{kind}/{owner}/{hash}`
-//! ([`media_path`]): no auth, immutable, so clients and WebViews may cache
+//! ([`media_path`]), or `{base}/v1/media/{kind}/{guild}/{user}/{hash}` for
+//! a member's per-server avatar and banner ([`member_media_path`],
+//! ADR-131): no auth, immutable, so clients and WebViews may cache
 //! it forever. A new image gets a new hash and so a new URL; the old one
 //! stops working.
 //!
@@ -38,15 +40,21 @@ pub enum MediaKind {
     GuildIcon,
     /// A guild's banner (`guild-banners`).
     GuildBanner,
+    /// A member's avatar in one guild (`member-avatars`, ADR-131).
+    MemberAvatar,
+    /// A member's banner in one guild (`member-banners`, ADR-131).
+    MemberBanner,
 }
 
 impl MediaKind {
     /// Every kind.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::Avatar,
         Self::Banner,
         Self::GuildIcon,
         Self::GuildBanner,
+        Self::MemberAvatar,
+        Self::MemberBanner,
     ];
 
     /// The URL segment, e.g. `"avatars"`.
@@ -57,7 +65,16 @@ impl MediaKind {
             Self::Banner => "banners",
             Self::GuildIcon => "icons",
             Self::GuildBanner => "guild-banners",
+            Self::MemberAvatar => "member-avatars",
+            Self::MemberBanner => "member-banners",
         }
+    }
+
+    /// Whether the image belongs to a member of a guild: its URL names the
+    /// guild and the user ([`member_media_path`]).
+    #[must_use]
+    pub const fn is_member(self) -> bool {
+        matches!(self, Self::MemberAvatar | Self::MemberBanner)
     }
 
     /// Largest accepted upload in bytes:
@@ -66,8 +83,8 @@ impl MediaKind {
     #[must_use]
     pub const fn max_bytes(self) -> u64 {
         match self {
-            Self::Avatar | Self::GuildIcon => limits::MAX_AVATAR_BYTES,
-            Self::Banner | Self::GuildBanner => limits::MAX_BANNER_BYTES,
+            Self::Avatar | Self::GuildIcon | Self::MemberAvatar => limits::MAX_AVATAR_BYTES,
+            Self::Banner | Self::GuildBanner | Self::MemberBanner => limits::MAX_BANNER_BYTES,
         }
     }
 }
@@ -107,4 +124,16 @@ pub fn is_media_hash(hash: &str) -> bool {
 #[must_use]
 pub fn media_path(kind: MediaKind, owner: Snowflake, hash: &str) -> String {
     format!("/v1/media/{kind}/{owner}/{hash}")
+}
+
+/// The path of a member's per-server image (ADR-131), e.g.
+/// `/v1/media/member-avatars/7/42/0123456789abcdef`.
+#[must_use]
+pub fn member_media_path(
+    kind: MediaKind,
+    guild_id: Snowflake,
+    user_id: Snowflake,
+    hash: &str,
+) -> String {
+    format!("/v1/media/{kind}/{guild_id}/{user_id}/{hash}")
 }

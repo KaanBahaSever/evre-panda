@@ -63,6 +63,81 @@ pub struct VoiceSettings {
     /// this is `false` and the member has `USE_VOICE_ACTIVITY`.
     #[serde(default)]
     pub force_push_to_talk: bool,
+    /// How the room's voice travels ("Bağlantı yolu", ADR-159, contract
+    /// `docs/contracts/direct-voice.md`). On reads a direct channel says
+    /// `direct` and a server channel leaves it out, as before ADR-159. On
+    /// writes an absent value keeps the stored one, so an older app that
+    /// edits the bitrate does not switch a direct channel back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<VoicePath>,
+}
+
+impl VoiceSettings {
+    /// The effective path: [`VoicePath::Server`] unless the channel says
+    /// otherwise.
+    #[must_use]
+    pub fn path(&self) -> VoicePath {
+        self.path.unwrap_or(VoicePath::Server)
+    }
+
+    /// Whether the room's voice goes directly between devices.
+    #[must_use]
+    pub fn is_direct(&self) -> bool {
+        self.path() == VoicePath::Direct
+    }
+}
+
+/// How a voice room's voice travels (ADR-159).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VoicePath {
+    /// Through the server's SFU (LiveKit), the default.
+    Server,
+    /// Directly between the devices in the room: one peer connection per
+    /// pair, STUN only, at most
+    /// [`DIRECT_VOICE_MAX_MEMBERS`](crate::rest::DIRECT_VOICE_MAX_MEMBERS)
+    /// people. The server relays the signalling only.
+    Direct,
+    /// A path introduced after this build: list the channel, do not join
+    /// it ("Güncelle"). Never sent.
+    #[serde(other)]
+    Unknown,
+}
+
+impl VoicePath {
+    /// The stored and wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Server => "server",
+            Self::Direct => "direct",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// How a channel's name sits in the channel list (ADR-139, TeamSpeak's
+/// `[cspacer]`): a centred name has no icon and can serve as a divider.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChannelNameAlign {
+    /// Centred, without an icon.
+    Center,
+    /// Right-aligned.
+    Right,
+    /// The usual place, after the channel's icon. Also what a value
+    /// introduced after this build decodes to (serde wants it last).
+    #[default]
+    #[serde(other)]
+    Left,
+}
+
+impl ChannelNameAlign {
+    /// `left`, the default: left out of a [`Channel`] on the wire.
+    #[must_use]
+    pub const fn is_left(&self) -> bool {
+        matches!(self, Self::Left)
+    }
 }
 
 /// A channel in a guild.
@@ -90,4 +165,8 @@ pub struct Channel {
     /// with the parent category is a server concern.
     #[serde(default)]
     pub permission_overwrites: Vec<PermissionOverwrite>,
+    /// Where the name sits in the channel list (ADR-139); left out when
+    /// `left`, so older clients see nothing new.
+    #[serde(default, skip_serializing_if = "ChannelNameAlign::is_left")]
+    pub name_align: ChannelNameAlign,
 }

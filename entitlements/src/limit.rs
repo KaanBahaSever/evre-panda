@@ -110,11 +110,35 @@ pub enum LimitKey {
     VanityInvite,
     /// Phone camera companion resolution and frame rate (ADR-076).
     MaxCameraResolution,
+    /// A guild banner (cover image, ADR-118).
+    GuildBanner,
+    /// Automatic message translation (ADR-140).
+    Translation,
+    /// Viewers watching one screen share at the same time (ADR-142).
+    MaxStreamViewers,
+    /// Guilds one person may own (ADR-142).
+    MaxOwnedGuilds,
+    /// Sharing HD image originals (ADR-127, ADR-142).
+    HdMedia,
+    /// A profile banner (ADR-142).
+    ProfileBanner,
+    /// Per-server profiles (ADR-131, ADR-142).
+    GuildProfile,
+    /// A member's own tag in a guild (ADR-147).
+    MemberTag,
+    /// Using a guild's custom emoji outside it (ADR-148).
+    ExternalEmoji,
+    /// Sharing a screen through the server rather than directly (ADR-150).
+    ServerStream,
+    /// Styling a guild tag beyond its text and one colour (ADR-143).
+    TagStyling,
+    /// Decorative background pattern on member-list rows (ADR-182).
+    CardPattern,
 }
 
 impl LimitKey {
     /// Every key, in declaration order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 26] = [
         Self::MaxMembers,
         Self::MaxConcurrentVoice,
         Self::MaxVoiceBitrateKbps,
@@ -129,6 +153,18 @@ impl LimitKey {
         Self::AuditLogRetentionDays,
         Self::VanityInvite,
         Self::MaxCameraResolution,
+        Self::GuildBanner,
+        Self::Translation,
+        Self::MaxStreamViewers,
+        Self::MaxOwnedGuilds,
+        Self::HdMedia,
+        Self::ProfileBanner,
+        Self::GuildProfile,
+        Self::MemberTag,
+        Self::ExternalEmoji,
+        Self::ServerStream,
+        Self::TagStyling,
+        Self::CardPattern,
     ];
 
     /// The stable `snake_case` name of the key.
@@ -149,7 +185,44 @@ impl LimitKey {
             Self::AuditLogRetentionDays => "audit_log_retention_days",
             Self::VanityInvite => "vanity_invite",
             Self::MaxCameraResolution => "max_camera_resolution",
+            Self::GuildBanner => "guild_banner",
+            Self::Translation => "translation",
+            Self::MaxStreamViewers => "max_stream_viewers",
+            Self::MaxOwnedGuilds => "max_owned_guilds",
+            Self::HdMedia => "hd_media",
+            Self::ProfileBanner => "profile_banner",
+            Self::GuildProfile => "guild_profile",
+            Self::MemberTag => "member_tag",
+            Self::ExternalEmoji => "external_emoji",
+            Self::ServerStream => "server_stream",
+            Self::TagStyling => "tag_styling",
+            Self::CardPattern => "card_pattern",
         }
+    }
+
+    /// Whether the key follows the person who acts (the uploader, the
+    /// streamer, the reader; ADR-142) rather than the guild, whose keys
+    /// come from the standard community and its exceptions (ADR-146).
+    #[must_use]
+    pub const fn is_personal(self) -> bool {
+        matches!(
+            self,
+            Self::MaxStreamResolution
+                | Self::MaxStreamFps
+                | Self::MaxStreamViewers
+                | Self::MaxFileSizeBytes
+                | Self::StorageQuotaBytes
+                | Self::MaxCameraResolution
+                | Self::Translation
+                | Self::MaxOwnedGuilds
+                | Self::HdMedia
+                | Self::ProfileBanner
+                | Self::GuildProfile
+                | Self::MemberTag
+                | Self::ExternalEmoji
+                | Self::ServerStream
+                | Self::CardPattern
+        )
     }
 }
 
@@ -274,6 +347,18 @@ mod tests {
             "audit_log_retention_days",
             "vanity_invite",
             "max_camera_resolution",
+            "guild_banner",
+            "translation",
+            "max_stream_viewers",
+            "max_owned_guilds",
+            "hd_media",
+            "profile_banner",
+            "guild_profile",
+            "member_tag",
+            "external_emoji",
+            "server_stream",
+            "tag_styling",
+            "card_pattern",
         ];
         for (key, name) in LimitKey::ALL.into_iter().zip(expected) {
             assert_eq!(key.as_str(), name);

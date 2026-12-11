@@ -10,6 +10,11 @@ const CHANNEL: Snowflake = Snowflake::new(300);
 
 fn user() -> User {
     User {
+        tag: None,
+        hd_media: false,
+        tier: Default::default(),
+        badges: Vec::new(),
+        card_pattern: None,
         id: Snowflake::new(100),
         username: "kaan".into(),
         display_name: None,

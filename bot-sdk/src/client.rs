@@ -340,6 +340,23 @@ impl Bot {
             .await
     }
 
+    /// Reacts to `message` with `emoji` (one Unicode emoji, e.g. `"👍"`;
+    /// §8.1 reactions): a quick "got it" without a reply. Needs the
+    /// channel's history, and `ADD_REACTIONS` for an emoji the message
+    /// does not have yet.
+    pub async fn react(&self, message: &Message, emoji: &str) -> Result<()> {
+        self.rest()
+            .react(message.channel_id, message.id, emoji)
+            .await
+    }
+
+    /// Takes the bot's reaction `emoji` on `message` back.
+    pub async fn unreact(&self, message: &Message, emoji: &str) -> Result<()> {
+        self.rest()
+            .unreact(message.channel_id, message.id, emoji)
+            .await
+    }
+
     /// Edits one of the bot's messages.
     pub async fn edit_message(
         &self,
@@ -378,8 +395,10 @@ impl Bot {
                 message.channel_id,
                 message.id,
                 &UpdateMessageRequest {
+                    plain: None,
                     content: content.into(),
                     components: Some(components),
+                    embeds: None,
                 },
             )
             .await

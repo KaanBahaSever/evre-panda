@@ -45,11 +45,8 @@ pub fn progress_bar(position: Duration, total: Duration) -> String {
         .collect()
 }
 
-/// Markdown-safe title: no line breaks, no stray `*`, `_`, `` ` `` or `~`,
-/// no mentions, at most 120 characters ("Adsız şarkı" in the language when
-/// nothing is left).
-#[must_use]
-pub fn clean_title(lang: Locale, title: &str) -> String {
+/// Markdown-safe title without fallback when nothing is left.
+fn clean_raw(title: &str) -> String {
     let mut out: String = no_mentions(title)
         .chars()
         .map(|c| match c {
@@ -62,6 +59,15 @@ pub fn clean_title(lang: Locale, title: &str) -> String {
     if out.chars().count() > 120 {
         out = out.chars().take(117).collect::<String>() + "…";
     }
+    out
+}
+
+/// Markdown-safe title: no line breaks, no stray `*`, `_`, `` ` `` or `~`,
+/// no mentions, at most 120 characters ("Adsız şarkı" in the language when
+/// nothing is left).
+#[must_use]
+pub fn clean_title(lang: Locale, title: &str) -> String {
+    let out = clean_raw(title);
     if out.is_empty() {
         strings(lang).untitled.into()
     } else {
@@ -118,6 +124,31 @@ pub fn queued(lang: Locale, track: &Track, position: usize) -> String {
             ("length", &length(lang, track)),
         ],
     )
+}
+
+/// The answer when a playlist's songs are added.
+#[must_use]
+pub fn queued_playlist(lang: Locale, title: Option<&str>, added: usize, truncated: bool) -> String {
+    let s = strings(lang);
+    let count = songs(lang, added);
+    match title.map(clean_raw).filter(|t| !t.is_empty()) {
+        Some(title) => fill(
+            if truncated {
+                s.playlist_queued_full
+            } else {
+                s.playlist_queued
+            },
+            &[("title", &title), ("songs", &count)],
+        ),
+        None => fill(
+            if truncated {
+                s.playlist_queued_untitled_full
+            } else {
+                s.playlist_queued_untitled
+            },
+            &[("songs", &count)],
+        ),
+    }
 }
 
 /// `!şimdi`: the current song with its progress.
@@ -416,6 +447,32 @@ mod tests {
             not_in_channel(Locale::En),
             "You need to be in my voice channel for that 🙂"
         );
+    }
+
+    #[test]
+    fn playlist_messages_in_all_languages() {
+        assert_eq!(
+            queued_playlist(TR, Some("Barış Manço"), 12, false),
+            "📑 **Barış Manço** listesinden 12 şarkı ekledim."
+        );
+        assert_eq!(
+            queued_playlist(TR, Some("Barış Manço"), 5, true),
+            "📑 **Barış Manço** listesinden 5 şarkı ekledim (sıra doldu)."
+        );
+        assert_eq!(
+            queued_playlist(TR, None, 4, false),
+            "📑 Listeden 4 şarkı ekledim."
+        );
+        // Markdown-only title falls back to the untitled wording, mentions are defanged.
+        assert_eq!(
+            queued_playlist(Locale::En, Some("***"), 3, true),
+            "📑 Added 3 songs from the playlist (the queue is full)."
+        );
+        for lang in Locale::ALL {
+            let text = queued_playlist(lang, Some("Mix <@42>"), 7, false);
+            assert!(!text.contains("<@"), "{lang:?}: {text}");
+            assert!(text.contains("‹@42>"), "{lang:?}: {text}");
+        }
     }
 
     #[test]

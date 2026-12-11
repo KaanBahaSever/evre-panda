@@ -96,7 +96,7 @@ pub(crate) fn nonce() -> String {
         .collect()
 }
 
-fn network_error(error: &reqwest::Error) -> Error {
+pub(crate) fn network_error(error: &reqwest::Error) -> Error {
     if error.is_timeout() {
         Error::Timeout
     } else {
@@ -107,7 +107,7 @@ fn network_error(error: &reqwest::Error) -> Error {
 }
 
 /// The error for a non-success response.
-fn error_from_response(status: StatusCode, body: &[u8]) -> Error {
+pub(crate) fn error_from_response(status: StatusCode, body: &[u8]) -> Error {
     match serde_json::from_slice::<ApiError>(body) {
         Ok(error) => Error::Api(error),
         Err(_) => Error::Api(ApiError::Unknown {
@@ -380,12 +380,16 @@ impl Rest {
         self.create_message(
             channel_id,
             &CreateMessageRequest {
+                plain: false,
+                poll: None,
+                gif: None,
                 content: content.into(),
                 nonce: None,
                 attachment_ids: Vec::new(),
                 reply_to: None,
                 mention_replied: false,
                 components: Vec::new(),
+                embeds: Vec::new(),
             },
         )
         .await
@@ -402,15 +406,48 @@ impl Rest {
         self.create_message(
             channel_id,
             &CreateMessageRequest {
+                plain: false,
+                poll: None,
+                gif: None,
                 content: content.into(),
                 nonce: None,
                 attachment_ids: Vec::new(),
                 reply_to: None,
                 mention_replied: false,
                 components,
+                embeds: Vec::new(),
             },
         )
         .await
+    }
+
+    /// `POST /v1/channels/{channel}/messages` with embed cards (ADR-138; at
+    /// most 10, the limits of `protocol::rest::limits::EMBED_*`); the text
+    /// may be empty.
+    pub async fn send_embeds(
+        &self,
+        channel_id: Snowflake,
+        content: impl Into<String>,
+        embeds: Vec<protocol::Embed>,
+    ) -> Result<Message> {
+        let mut request = CreateMessageRequest::text(content);
+        request.embeds = embeds;
+        self.create_message(channel_id, &request).await
+    }
+
+    /// Replaces the text and the embeds of one of the bot's messages
+    /// (`[]` removes the embeds).
+    pub async fn edit_embeds(
+        &self,
+        channel_id: Snowflake,
+        message_id: Snowflake,
+        content: impl Into<String>,
+        embeds: Vec<protocol::Embed>,
+    ) -> Result<Message> {
+        let mut request = UpdateMessageRequest::text(content);
+        request.embeds = Some(embeds);
+        self.edit_message_with(channel_id, message_id, &request)
+            .await
     }
 
     /// `POST /v1/channels/{channel}/messages` as a reply to `message_id`, a
@@ -428,13 +465,59 @@ impl Rest {
         self.create_message(
             channel_id,
             &CreateMessageRequest {
+                plain: false,
+                poll: None,
+                gif: None,
                 content: content.into(),
                 nonce: None,
                 attachment_ids: Vec::new(),
                 reply_to: Some(message_id),
                 mention_replied: mention,
                 components: Vec::new(),
+                embeds: Vec::new(),
             },
+        )
+        .await
+    }
+
+    /// `POST /v1/channels/{channel}/messages` with a poll (contract
+    /// `rich-messages.md` §1.2); `content` may be empty.
+    pub async fn send_poll(
+        &self,
+        channel_id: Snowflake,
+        content: impl Into<String>,
+        poll: protocol::CreatePoll,
+    ) -> Result<Message> {
+        self.create_message(
+            channel_id,
+            &CreateMessageRequest::text(content).with_poll(poll),
+        )
+        .await
+    }
+
+    /// `PUT …/messages/{message}/poll/votes`: replaces the bot's vote set
+    /// (`[]` withdraws).
+    pub async fn vote_poll(
+        &self,
+        channel_id: Snowflake,
+        message_id: Snowflake,
+        answer_ids: Vec<u8>,
+    ) -> Result<()> {
+        self.call_empty(
+            Method::PUT,
+            &format!("/v1/channels/{channel_id}/messages/{message_id}/poll/votes"),
+            Some(&protocol::rest::VotePollRequest { answer_ids }),
+        )
+        .await
+    }
+
+    /// `POST …/messages/{message}/poll/end`: ends the bot's poll (or any,
+    /// with `MANAGE_MESSAGES`) early.
+    pub async fn end_poll(&self, channel_id: Snowflake, message_id: Snowflake) -> Result<Message> {
+        self.call(
+            Method::POST,
+            &format!("/v1/channels/{channel_id}/messages/{message_id}/poll/end"),
+            None::<&()>,
         )
         .await
     }
@@ -529,6 +612,46 @@ impl Rest {
         self.call_empty(
             Method::DELETE,
             &format!("/v1/channels/{channel_id}/messages/{message_id}"),
+            None::<&()>,
+        )
+        .await
+    }
+
+    /// `PUT /v1/channels/{channel}/messages/{message}/reactions/{emoji}/@me`:
+    /// reacts with `emoji` (one Unicode emoji, §8.1 reactions). Needs
+    /// `READ_MESSAGE_HISTORY`, and `ADD_REACTIONS` when the message does not
+    /// have that emoji yet; at most 20 different emoji per message (`400`
+    /// on `reactions`). Reacting twice is fine.
+    pub async fn react(
+        &self,
+        channel_id: Snowflake,
+        message_id: Snowflake,
+        emoji: &str,
+    ) -> Result<()> {
+        self.call_empty(
+            Method::PUT,
+            &format!(
+                "/v1/channels/{channel_id}/messages/{message_id}/reactions/{}/@me",
+                protocol::ReactionEmoji::unicode(emoji).path_segment()
+            ),
+            None::<&()>,
+        )
+        .await
+    }
+
+    /// `DELETE …/reactions/{emoji}/@me`: takes the bot's reaction back.
+    pub async fn unreact(
+        &self,
+        channel_id: Snowflake,
+        message_id: Snowflake,
+        emoji: &str,
+    ) -> Result<()> {
+        self.call_empty(
+            Method::DELETE,
+            &format!(
+                "/v1/channels/{channel_id}/messages/{message_id}/reactions/{}/@me",
+                protocol::ReactionEmoji::unicode(emoji).path_segment()
+            ),
             None::<&()>,
         )
         .await

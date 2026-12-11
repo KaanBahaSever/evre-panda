@@ -6,8 +6,10 @@ use serde::{Deserialize, Serialize};
 pub struct Health {
     /// `"ok"` when the server and its database are reachable.
     pub status: String,
-    /// Server version.
-    pub version: String,
+    /// Server version (omitted on production responses to avoid leaking build
+    /// details; kept optional for wire compatibility).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 /// `GET /v1/updates/{channel}/{target}/{arch}/{current_version}?installId=…`

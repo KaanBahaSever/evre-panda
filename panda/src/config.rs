@@ -18,7 +18,7 @@
 //! | `PANDA_VOLUME` | `100` | Starting volume (0–200 %) |
 //! | `PANDA_BITRATE_KBPS` | plan limit | Music bitrate, capped by the guild's plan |
 //! | `PANDA_ALONE_MINUTES` | `2` | Leave after this long without listeners |
-//! | `PANDA_IDLE_MINUTES` | `5` | Leave after this long with nothing to play |
+//! | `PANDA_IDLE_MINUTES` | `5` | Leave after this long with nothing to play (only when the channel is empty) |
 //! | `PANDA_MAX_QUEUE` | `200` | Songs in the queue at most |
 //! | `PANDA_ALLOW_LOCAL_URLS` | `false` | Play links to this machine or the LAN (tests only) |
 
@@ -61,7 +61,7 @@ pub struct Config {
     pub bitrate_kbps: Option<u32>,
     /// Leave after this long without listeners.
     pub alone_timeout: Duration,
-    /// Leave after this long with nothing to play.
+    /// Leave after this long with nothing to play (only when the channel is empty).
     pub idle_timeout: Duration,
     /// Queue length limit.
     pub max_queue: usize,

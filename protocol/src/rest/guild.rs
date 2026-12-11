@@ -2,8 +2,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::gateway::PresenceUpdate;
 use crate::locale::Locale;
-use crate::model::{Channel, Guild, GuildAccess, GuildCategory, Member, Role, User, VoiceState};
+use crate::model::{
+    Channel, CustomEmoji, Guild, GuildAccess, GuildCategory, Member, Role, User, VoiceState,
+};
 use crate::permissions::Permissions;
+use crate::serde_util::double_option;
 use crate::snowflake::Snowflake;
 use crate::timestamp::Timestamp;
 
@@ -55,6 +58,28 @@ pub struct UpdateGuildRequest {
         with = "crate::serde_util::double_option"
     )]
     pub locale: Option<Option<Locale>>,
+    /// "Üyeler kendi etiketini koyabilir" (ADR-147). Turning it off removes
+    /// every member's own tag in the guild.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_tags: Option<bool>,
+    /// System / welcome messages channel (ADR-179); `null` turns it off.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::double_option"
+    )]
+    pub system_channel_id: Option<Option<Snowflake>>,
+    /// Whether new members trigger a welcome message in `system_channel_id`
+    /// (ADR-179).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub welcome_messages: Option<bool>,
+    /// Whether community XP, levels and activity tracking are enabled
+    /// (ADR-180).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levels_enabled: Option<bool>,
+    /// Whether level-up announcements post in `system_channel_id` (ADR-180).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level_up_messages: Option<bool>,
 }
 
 /// A member together with its user, so clients can render member lists
@@ -126,6 +151,10 @@ pub struct GuildSnapshot {
     /// keeps it current.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub pending_join_requests: u32,
+    /// The guild's custom emoji (ADR-148), oldest first; left out when it
+    /// has none (and from older servers). `guildEmojisUpdate` replaces it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emojis: Vec<CustomEmoji>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -181,6 +210,22 @@ pub struct UpdateRoleRequest {
     pub position: Option<i32>,
 }
 
+/// One entry of `PATCH /v1/guilds/{guild}/roles`: the bulk reorder behind
+/// dragging roles in Sunucu ayarları → Roller (ADR-120). Every role named
+/// must be one the caller manages (below their highest role, unless they
+/// own the guild) and its new position must be below that role too; no
+/// role is named twice, no two get the same position, `@everyone` stays at
+/// 0 and every other role at 1 or more. All or nothing, in one
+/// transaction; every role that moved is sent as a `guildRoleUpdate`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RolePositionUpdate {
+    /// A role of this guild other than `@everyone`.
+    pub id: Snowflake,
+    /// New position (higher = more powerful).
+    pub position: i32,
+}
+
 /// `PUT /v1/guilds/{guild}/bans/{user}` (needs `BAN_MEMBERS` and a higher
 /// rank than the user; nobody bans the owner or themselves, and bots are
 /// deleted instead). The body is optional. Banning removes the member
@@ -197,6 +242,53 @@ pub struct CreateBanRequest {
     /// never does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// `PATCH /v1/guilds/{guild}/members/@me`: the caller's per-server
+/// profile (ADR-131). An absent `nick` stays; `null` (or a blank one)
+/// clears it and the account's name shows again. The avatar and banner
+/// are uploaded with `PUT /v1/guilds/{guild}/members/@me/avatar|banner`.
+/// Answers the updated [`Member`]; the guild gets `guildMemberUpdate`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateMemberRequest {
+    /// The nickname (trimmed, then
+    /// [`NICK_LEN`](super::limits::NICK_LEN) characters), or `null`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "double_option"
+    )]
+    pub nick: Option<Option<String>>,
+}
+
+/// What a moderator clears of someone's per-server profile (ADR-131).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GuildProfilePart {
+    /// The nickname (`DELETE …/members/{user}/nick`).
+    Nick,
+    /// The avatar (`DELETE …/members/{user}/avatar`).
+    Avatar,
+    /// The banner (`DELETE …/members/{user}/banner`).
+    Banner,
+    /// The member's own tag (`DELETE …/members/{user}/tag`, ADR-147).
+    Tag,
+}
+
+impl GuildProfilePart {
+    /// Every part, as `DELETE …/members/{user}/profile` clears them.
+    pub const ALL: [Self; 4] = [Self::Nick, Self::Avatar, Self::Banner, Self::Tag];
+
+    /// The last segment of its route.
+    #[must_use]
+    pub const fn segment(self) -> &'static str {
+        match self {
+            Self::Nick => "nick",
+            Self::Avatar => "avatar",
+            Self::Banner => "banner",
+            Self::Tag => "tag",
+        }
+    }
 }
 
 /// A banned user, as `GET /v1/guilds/{guild}/bans` lists them (needs

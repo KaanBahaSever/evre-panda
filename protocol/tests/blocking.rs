@@ -11,6 +11,11 @@ use serde_json::json;
 
 fn user(id: u64, username: &str) -> User {
     User {
+        tag: None,
+        hd_media: false,
+        tier: Default::default(),
+        badges: Vec::new(),
+        card_pattern: None,
         id: Snowflake::new(id),
         username: username.into(),
         display_name: None,

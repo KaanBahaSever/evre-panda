@@ -36,6 +36,11 @@ where
 
 fn user() -> User {
     User {
+        tag: None,
+        hd_media: false,
+        tier: Default::default(),
+        badges: Vec::new(),
+        card_pattern: None,
         id: USER,
         username: "baha".into(),
         display_name: None,
@@ -49,16 +54,23 @@ fn user() -> User {
 
 fn guild() -> Guild {
     Guild {
+        member_tags: true,
+        tag: None,
         id: GUILD,
         name: "Bizim Sunucu".into(),
         owner_id: USER,
         plan: PlanId::Internal,
+        limits: None,
         icon: None,
         banner: Some("0123456789abcdef".into()),
         access: protocol::GuildAccess::InviteOnly,
         description: None,
         category: None,
         locale: None,
+        system_channel_id: None,
+        welcome_messages: true,
+        levels_enabled: true,
+        level_up_messages: false,
     }
 }
 
@@ -82,11 +94,14 @@ fn snapshot() -> GuildSnapshot {
         roles: vec![everyone()],
         members: vec![GuildMember {
             member: Member {
+                tag: None,
                 user_id: USER,
                 guild_id: GUILD,
                 nick: None,
                 role_ids: Vec::new(),
                 joined_at: Timestamp::from_unix_millis(1),
+                avatar: None,
+                banner: None,
             },
             user: user(),
         }],
@@ -110,6 +125,7 @@ fn snapshot() -> GuildSnapshot {
         read_states: Vec::new(),
         open_reports: 0,
         pending_join_requests: 0,
+        emojis: Vec::new(),
     }
 }
 
@@ -222,7 +238,43 @@ fn update_me_distinguishes_absent_and_null() {
 #[test]
 fn media_paths_and_kinds() {
     let segments: Vec<_> = MediaKind::ALL.iter().map(|kind| kind.as_str()).collect();
-    assert_eq!(segments, ["avatars", "banners", "icons", "guild-banners"]);
+    assert_eq!(
+        segments,
+        [
+            "avatars",
+            "banners",
+            "icons",
+            "guild-banners",
+            "member-avatars",
+            "member-banners"
+        ]
+    );
+    assert_eq!(
+        MediaKind::MemberAvatar.max_bytes(),
+        limits::MAX_AVATAR_BYTES
+    );
+    assert_eq!(
+        MediaKind::MemberBanner.max_bytes(),
+        limits::MAX_BANNER_BYTES
+    );
+    assert!(MediaKind::MemberAvatar.is_member() && !MediaKind::Avatar.is_member());
+    assert_eq!(
+        protocol::rest::member_media_path(
+            MediaKind::MemberAvatar,
+            GUILD,
+            protocol::Snowflake::new(7),
+            "0123456789abcdef"
+        ),
+        "/v1/media/member-avatars/100/7/0123456789abcdef"
+    );
+    let member: protocol::Member = serde_json::from_value(serde_json::json!({
+        "userId": "7", "guildId": "100", "nick": null, "roleIds": [], "joinedAt": 1
+    }))
+    .unwrap();
+    assert_eq!((member.avatar_path(), member.banner_path()), (None, None));
+    assert!(!member.has_guild_profile());
+    let json = serde_json::to_value(&member).unwrap();
+    assert!(json.get("avatar").is_none() && json.get("banner").is_none());
     for kind in MediaKind::ALL {
         assert_eq!(kind.as_str().parse::<MediaKind>(), Ok(kind));
     }
@@ -310,8 +362,11 @@ fn voice_join_response_shape() {
             force_push_to_talk: false,
             max_music_bitrate_kbps: None,
             can_publish_camera: false,
+            can_stream_p2p: false,
         },
         connection_id: Some(Snowflake::new(77)),
+        p2p_ice_servers: Vec::new(),
+        direct: None,
     };
     assert_eq!(
         round_trip(&response),
@@ -500,6 +555,38 @@ fn user_update_shape() {
         round_trip(&Event::GuildUpdate(guild()))["d"]["banner"],
         "0123456789abcdef"
     );
+}
+
+#[test]
+fn user_badges_round_trip_and_decode_unknown_leniently() {
+    use protocol::BadgeId;
+    let badged = User {
+        badges: vec![BadgeId::Founder, BadgeId::EarlySupporter],
+        ..user()
+    };
+    let json = round_trip(&badged);
+    assert_eq!(json["badges"], json!(["founder", "earlySupporter"]));
+    let newer: User = serde_json::from_value(json!({
+        "id": "200",
+        "username": "baha",
+        "badges": ["founder", "futureBadge"],
+    }))
+    .unwrap();
+    assert_eq!(newer.badges, vec![BadgeId::Founder, BadgeId::Unknown]);
+}
+
+#[test]
+fn user_card_pattern_round_trips_and_omits_when_none() {
+    let plain = round_trip(&user());
+    assert!(plain.get("cardPattern").is_none());
+    let styled = User {
+        card_pattern: Some("aurora".into()),
+        ..user()
+    };
+    let json = round_trip(&styled);
+    assert_eq!(json["cardPattern"], json!("aurora"));
+    assert!(protocol::is_valid_card_pattern("aurora"));
+    assert!(!protocol::is_valid_card_pattern("nope"));
 }
 
 #[test]

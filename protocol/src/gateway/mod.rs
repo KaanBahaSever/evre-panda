@@ -32,9 +32,12 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 pub use event::{
-    ChannelDelete, DmDelete, Event, GuildDelete, GuildMemberAdd, GuildMemberRemove,
-    GuildRoleDelete, JoinRequestCount, JoinRequestUpdate, MessageDelete, Nudge, PresenceUpdate,
-    RelationshipRemove, TypingStart,
+    AttachmentTranscript, ChannelDelete, DirectCloseReason, DirectSignal, DirectSignalKind,
+    DmDelete, Event, GuildDelete, GuildEmojisUpdate, GuildMemberAdd, GuildMemberRemove,
+    GuildRoleDelete, GuildTagUpdate, JoinRequestCount, JoinRequestUpdate, MessageDelete,
+    MessagePollVote, MessageReaction, MessageReactionRemoveAll, MessageReactionRemoveEmoji, Nudge,
+    P2pEndReason, P2pSignal, P2pSignalKind, PresenceUpdate, RelationshipRemove, TypingStart,
+    VoiceResetReason, VoiceRoomReset,
 };
 
 use crate::model::{DeviceForm, DmChannel, Guild, Platform, Relationship, StatusSetting, User};
@@ -74,6 +77,10 @@ pub mod close_code {
 }
 
 /// One gateway frame.
+// A frame lives only while it is encoded or handled; boxing `Dispatch`'s
+// event (grown with polls, ADR-125) would only add an allocation per frame
+// and churn every match on it.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "op",

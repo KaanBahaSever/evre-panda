@@ -11,6 +11,7 @@
 //! up to [`BUFFER`] of PCM ahead, so starting it before the previous song
 //! ends gives gapless playback.
 
+use std::collections::HashSet;
 use std::net::IpAddr;
 use std::path::Path;
 use std::process::Stdio;
@@ -37,6 +38,10 @@ const LOOKUP_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_LOOKUP_JSON: u64 = 16 * 1024 * 1024;
 /// Longest title kept for a song (chat shows at most 120 characters).
 const MAX_TITLE_CHARS: usize = 300;
+/// Most entries asked of yt-dlp for a single playlist lookup.
+const MAX_PLAYLIST_FETCH: usize = 1000;
+/// Most entries taken from an endless YouTube auto-Mix (`list=RD…`).
+const MAX_MIX_ITEMS: usize = 50;
 /// Loudness target: -14 LUFS like YouTube and Spotify (Panda v1 too),
 /// true peak -1.5 dBTP.
 const LOUDNORM: &str = "loudnorm=I=-14:TP=-1.5:LRA=11";
@@ -296,6 +301,27 @@ pub struct Found {
     pub live: bool,
 }
 
+/// What a lookup found: one song, or a playlist of songs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundList {
+    /// Playlist title, when the link resolved to a playlist.
+    pub title: Option<String>,
+    /// The playable songs, in order.
+    pub tracks: Vec<Found>,
+    /// Whether the playlist hit the lookup cap and had more entries.
+    pub truncated: bool,
+}
+
+impl FoundList {
+    fn single(found: Found) -> Self {
+        Self {
+            title: None,
+            tracks: vec![found],
+            truncated: false,
+        }
+    }
+}
+
 /// Maps yt-dlp's error output to a short reason (see
 /// [`crate::text::media_error`]).
 #[must_use]
@@ -366,26 +392,44 @@ fn seconds(value: &Value) -> Option<Duration> {
         .map(Duration::from_secs_f64)
 }
 
-/// A song from yt-dlp's JSON (`-J`): a video, or the first entry of a
-/// search or playlist.
-#[must_use]
-pub fn parse_ytdlp_json(json: &Value) -> Option<Found> {
-    let item = match json.get("entries").and_then(Value::as_array) {
-        Some(entries) => entries.iter().find(|entry| !entry.is_null())?,
-        None => json,
-    };
+fn is_unavailable_entry(item: &Value) -> bool {
+    if let Some(title) = item.get("title").and_then(Value::as_str)
+        && matches!(
+            title,
+            "[Private video]" | "[Deleted video]" | "[Unavailable video]"
+        )
+    {
+        return true;
+    }
+    matches!(
+        item.get("availability").and_then(Value::as_str),
+        Some("private" | "deleted")
+    )
+}
+
+fn parse_ytdlp_entry(json: &Value, item: &Value) -> Option<Found> {
+    if item.is_null()
+        || item.get("_type").and_then(Value::as_str) == Some("playlist")
+        || is_unavailable_entry(item)
+    {
+        return None;
+    }
     let link = ["webpage_url", "original_url", "url"]
         .iter()
         .filter_map(|key| item.get(*key).and_then(Value::as_str))
-        .find(|url| url.starts_with("http"))
+        .find(|url| url.starts_with("http://") || url.starts_with("https://"))
         .map(str::to_owned)
         .or_else(|| {
-            // Flat search results of YouTube carry only the ID.
+            // Flat search and playlist results of YouTube carry only the ID.
             item.get("id")
                 .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
                 .filter(|_| {
                     item.get("ie_key").and_then(Value::as_str) == Some("Youtube")
-                        || json.get("extractor").and_then(Value::as_str) == Some("youtube:search")
+                        || json
+                            .get("extractor")
+                            .and_then(Value::as_str)
+                            .is_some_and(|e| e.starts_with("youtube"))
                 })
                 .map(|id| format!("https://www.youtube.com/watch?v={id}"))
         })?;
@@ -410,6 +454,49 @@ pub fn parse_ytdlp_json(json: &Value) -> Option<Found> {
         },
         live,
     })
+}
+
+/// Every playable song from yt-dlp's JSON (`-J`): a single video, a search
+/// result, or every available entry of a playlist.
+#[must_use]
+pub fn parse_ytdlp_list(json: &Value) -> FoundList {
+    match json.get("entries").and_then(Value::as_array) {
+        Some(entries) => {
+            let is_search = json
+                .get("extractor")
+                .and_then(Value::as_str)
+                .is_some_and(|e| e.ends_with(":search"));
+            let title = if is_search {
+                None
+            } else {
+                json.get("title")
+                    .and_then(Value::as_str)
+                    .map(|t| t.chars().take(MAX_TITLE_CHARS).collect::<String>())
+                    .filter(|t| !t.trim().is_empty())
+            };
+            let tracks = entries
+                .iter()
+                .filter_map(|entry| parse_ytdlp_entry(json, entry))
+                .collect();
+            FoundList {
+                title,
+                tracks,
+                truncated: false,
+            }
+        }
+        None => FoundList {
+            title: None,
+            tracks: parse_ytdlp_entry(json, json).into_iter().collect(),
+            truncated: false,
+        },
+    }
+}
+
+/// A song from yt-dlp's JSON (`-J`): a video, or the first entry of a
+/// search or playlist.
+#[must_use]
+pub fn parse_ytdlp_json(json: &Value) -> Option<Found> {
+    parse_ytdlp_list(json).tracks.into_iter().next()
 }
 
 /// A command for yt-dlp, ffmpeg or ffprobe. They handle what people post,
@@ -440,6 +527,81 @@ fn is_youtube(url: &str) -> bool {
     host.is_some_and(|host| {
         host == "youtu.be" || host == "youtube.com" || host.ends_with(".youtube.com")
     })
+}
+
+/// Query parameter `name` of an `http(s)` URL (without `#fragment`).
+fn query_param<'a>(url: &'a str, name: &str) -> Option<&'a str> {
+    let query = url.split_once('?')?.1.split('#').next()?;
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (key == name && !value.is_empty()).then_some(value)
+    })
+}
+
+fn url_path(url: &str) -> &str {
+    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let path_and_query = after_scheme
+        .find('/')
+        .map_or("", |idx| &after_scheme[idx..]);
+    path_and_query.split(['?', '#']).next().unwrap_or("")
+}
+
+fn has_youtube_video(url: &str) -> bool {
+    if query_param(url, "v").is_some() {
+        return true;
+    }
+    let host = host_port(url).map(|(h, _)| h.to_ascii_lowercase());
+    let path = url_path(url).trim_matches('/');
+    if host.as_deref() == Some("youtu.be") {
+        return !path.is_empty() && !path.contains('/');
+    }
+    ["shorts/", "live/", "embed/"]
+        .iter()
+        .any(|prefix| path.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty()))
+}
+
+/// Watch later, Liked videos, Liked music: with cookies set these belong to
+/// the bot's YouTube account and must never be expanded for chat users.
+fn is_personal_youtube_list(list_id: &str) -> bool {
+    matches!(list_id, "WL" | "LL" | "LM")
+}
+
+/// YouTube's endless auto-generated Mix (`RD…`), excluding YouTube Music's
+/// finite curated playlists (`RDCLAK…`).
+fn is_youtube_mix(list_id: &str) -> bool {
+    list_id.starts_with("RD") && !list_id.starts_with("RDCLAK")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LookupPlan {
+    Single,
+    Playlist(usize),
+    Mix(usize),
+}
+
+fn lookup_plan(url: &str, max_queue: usize) -> Result<LookupPlan, String> {
+    let playlist_cap = max_queue.saturating_add(2).min(MAX_PLAYLIST_FETCH);
+    if is_youtube(url) {
+        if let Some(list_id) = query_param(url, "list") {
+            if is_personal_youtube_list(list_id) {
+                return if has_youtube_video(url) {
+                    Ok(LookupPlan::Single)
+                } else {
+                    Err("unavailable".to_owned())
+                };
+            }
+            if is_youtube_mix(list_id) {
+                let mix_cap = max_queue.saturating_add(2).min(MAX_MIX_ITEMS);
+                return Ok(LookupPlan::Mix(mix_cap));
+            }
+            return Ok(LookupPlan::Playlist(playlist_cap));
+        }
+        if url_path(url).starts_with("/playlist") {
+            return Ok(LookupPlan::Playlist(playlist_cap));
+        }
+        return Ok(LookupPlan::Single);
+    }
+    Ok(LookupPlan::Playlist(playlist_cap))
 }
 
 fn missing(program: &Path, error: &std::io::Error) -> String {
@@ -570,8 +732,8 @@ async fn probe_duration(config: &Config, url: &str) -> Option<Duration> {
         .map(Duration::from_secs_f64)
 }
 
-/// Finds a song: a search on YouTube, or the song behind a link.
-pub async fn lookup(config: &Config, query: &Query) -> Result<Found, String> {
+/// Finds one song (a search or video/file link) or all songs of a playlist.
+pub async fn lookup(config: &Config, query: &Query) -> Result<FoundList, String> {
     match query {
         Query::Search(words) => {
             let mut command = ytdlp_base(config, true);
@@ -580,45 +742,88 @@ pub async fn lookup(config: &Config, query: &Query) -> Result<Found, String> {
                 .arg(format!("ytsearch1:{words}"));
             let json = run_json(command, &config.ytdlp).await?;
             let found = parse_ytdlp_json(&json).ok_or_else(|| "not-found".to_owned())?;
-            check_found(config, found).await
+            let tracks = check_found_all(config, vec![found]).await?;
+            Ok(FoundList::single(tracks.into_iter().next().unwrap()))
         }
         Query::Url(url) => {
             check_link(url, config.allow_local_urls).await?;
             match source_for(url) {
-                Source::Direct(url) => Ok(Found {
+                Source::Direct(url) => Ok(FoundList::single(Found {
                     title: title_from_url(&url),
                     duration: probe_duration(config, &url).await,
                     live: url.to_ascii_lowercase().contains(".m3u8"),
                     link: Some(url.clone()),
                     source: Source::Direct(url),
-                }),
+                })),
                 Source::YtDlp(url) => {
+                    let plan = lookup_plan(&url, config.max_queue)?;
                     let mut command = ytdlp_base(config, is_youtube(&url));
-                    command
-                        .args([
-                            "-J",
-                            "--no-playlist",
-                            "--playlist-items",
-                            "1",
-                            "--skip-download",
-                        ])
-                        .arg(&url);
+                    match plan {
+                        LookupPlan::Single => {
+                            command.args([
+                                "-J",
+                                "--no-playlist",
+                                "--playlist-items",
+                                "1",
+                                "--skip-download",
+                            ]);
+                        }
+                        LookupPlan::Playlist(cap) | LookupPlan::Mix(cap) => {
+                            command.args([
+                                "-J",
+                                "--yes-playlist",
+                                "--flat-playlist",
+                                "--playlist-end",
+                                &cap.to_string(),
+                                "--skip-download",
+                            ]);
+                        }
+                    }
+                    command.arg(&url);
                     let json = run_json(command, &config.ytdlp).await?;
-                    let found = parse_ytdlp_json(&json).ok_or_else(|| "not-found".to_owned())?;
-                    check_found(config, found).await
+                    let raw_entries = json
+                        .get("entries")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    let mut list = parse_ytdlp_list(&json);
+                    if list.tracks.is_empty() {
+                        return Err(if raw_entries > 0 {
+                            "unavailable".to_owned()
+                        } else {
+                            "not-found".to_owned()
+                        });
+                    }
+                    if let LookupPlan::Playlist(cap) = plan
+                        && cap == MAX_PLAYLIST_FETCH
+                        && raw_entries >= cap
+                    {
+                        list.truncated = true;
+                    }
+                    list.tracks = check_found_all(config, list.tracks).await?;
+                    Ok(list)
                 }
             }
         }
     }
 }
 
-/// The link yt-dlp resolved is played later without Panda's own lookup
-/// (a playlist entry or a page's embedded media can point anywhere), so it
-/// passes the same check as a typed one (third security review).
-async fn check_found(config: &Config, found: Found) -> Result<Found, String> {
-    let (Source::YtDlp(url) | Source::Direct(url)) = &found.source;
-    check_link(url, config.allow_local_urls).await?;
-    Ok(found)
+/// Every link yt-dlp resolved is played later without Panda's own lookup
+/// (a playlist entry or a page's embedded media can point anywhere), so
+/// every entry passes the same check as a typed link (third security
+/// review). Checked `(host, port)` pairs are remembered within one lookup
+/// so a 200-song playlist does not trigger 200 DNS lookups.
+async fn check_found_all(config: &Config, tracks: Vec<Found>) -> Result<Vec<Found>, String> {
+    let mut checked = HashSet::new();
+    for found in &tracks {
+        let (Source::YtDlp(url) | Source::Direct(url)) = &found.source;
+        let Some((host, port)) = host_port(url) else {
+            return Err("unsupported".into());
+        };
+        if checked.insert((host.to_ascii_lowercase(), port)) {
+            check_link(url, config.allow_local_urls).await?;
+        }
+    }
+    Ok(tracks)
 }
 
 /// What a decoder delivers.
@@ -1118,6 +1323,166 @@ mod tests {
         assert_eq!(found.duration, None);
 
         assert_eq!(parse_ytdlp_json(&json!({"entries": []})), None);
+    }
+
+    #[test]
+    fn ytdlp_playlist_json() {
+        let playlist = json!({
+            "_type": "playlist",
+            "title": "Barış Manço Klasikleri",
+            "extractor": "youtube:tab",
+            "entries": [
+                {
+                    "id": "aaa11111111",
+                    "title": "Gülpembe",
+                    "duration": 310,
+                    "url": "https://www.youtube.com/watch?v=aaa11111111",
+                    "ie_key": "Youtube"
+                },
+                null,
+                {
+                    "id": "bbb22222222",
+                    "title": "[Deleted video]",
+                    "url": "https://www.youtube.com/watch?v=bbb22222222",
+                    "ie_key": "Youtube"
+                },
+                {
+                    "id": "ccc33333333",
+                    "title": "[Private video]",
+                    "availability": "private",
+                    "url": "https://www.youtube.com/watch?v=ccc33333333",
+                    "ie_key": "Youtube"
+                },
+                {
+                    "_type": "playlist",
+                    "title": "Nested tab",
+                    "url": "https://www.youtube.com/playlist?list=PLnested"
+                },
+                {
+                    "id": "ddd44444444",
+                    "title": "Dağlar Dağlar",
+                    "duration": 225,
+                    "ie_key": "Youtube"
+                }
+            ]
+        });
+        let list = parse_ytdlp_list(&playlist);
+        assert_eq!(list.title.as_deref(), Some("Barış Manço Klasikleri"));
+        assert_eq!(list.tracks.len(), 2);
+        assert_eq!(list.tracks[0].title, "Gülpembe");
+        assert_eq!(
+            list.tracks[0].source,
+            Source::YtDlp("https://www.youtube.com/watch?v=aaa11111111".into())
+        );
+        assert_eq!(list.tracks[1].title, "Dağlar Dağlar");
+        assert_eq!(
+            list.tracks[1].source,
+            Source::YtDlp("https://www.youtube.com/watch?v=ddd44444444".into())
+        );
+
+        // Search results do not carry a playlist title.
+        let search = json!({
+            "extractor": "youtube:search",
+            "title": "gülpembe",
+            "entries": [{"id": "abc", "title": "Gülpembe", "ie_key": "Youtube"}]
+        });
+        let list = parse_ytdlp_list(&search);
+        assert_eq!(list.title, None);
+        assert_eq!(list.tracks.len(), 1);
+    }
+
+    #[test]
+    fn url_lookup_plans() {
+        assert_eq!(
+            lookup_plan("https://www.youtube.com/watch?v=dQw4w9WgXcQ", 200),
+            Ok(LookupPlan::Single)
+        );
+        assert_eq!(
+            lookup_plan("https://youtu.be/dQw4w9WgXcQ", 200),
+            Ok(LookupPlan::Single)
+        );
+        assert_eq!(
+            lookup_plan("https://www.youtube.com/playlist?list=PL123", 200),
+            Ok(LookupPlan::Playlist(202))
+        );
+        assert_eq!(
+            lookup_plan(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123&index=3",
+                200
+            ),
+            Ok(LookupPlan::Playlist(202))
+        );
+        assert_eq!(
+            lookup_plan(
+                "https://music.youtube.com/playlist?list=RDCLAK5uy_abc",
+                200
+            ),
+            Ok(LookupPlan::Playlist(202))
+        );
+        assert_eq!(
+            lookup_plan(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ",
+                200
+            ),
+            Ok(LookupPlan::Mix(50))
+        );
+        // Personal lists are refused on their own and stripped to the video when paired with one.
+        assert_eq!(
+            lookup_plan("https://www.youtube.com/playlist?list=WL", 200),
+            Err("unavailable".into())
+        );
+        assert_eq!(
+            lookup_plan("https://music.youtube.com/playlist?list=LM", 200),
+            Err("unavailable".into())
+        );
+        assert_eq!(
+            lookup_plan("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=WL", 200),
+            Ok(LookupPlan::Single)
+        );
+        assert_eq!(
+            lookup_plan("https://youtu.be/dQw4w9WgXcQ?list=LL", 200),
+            Ok(LookupPlan::Single)
+        );
+        // Non-YouTube links can be playlists (SoundCloud sets, Bandcamp albums).
+        assert_eq!(
+            lookup_plan("https://soundcloud.com/artist/sets/my-set", 200),
+            Ok(LookupPlan::Playlist(202))
+        );
+    }
+
+    #[tokio::test]
+    async fn check_found_all_refuses_local_playlist_entry() {
+        let config = Config::from_lookup(|k| match k {
+            "ERA_URL" => Some("https://evre.chat".into()),
+            "ERA_BOT_TOKEN" => Some("erabot_test".into()),
+            _ => None,
+        })
+        .unwrap();
+        let track = |url: &str| Found {
+            title: "t".into(),
+            source: Source::YtDlp(url.into()),
+            link: Some(url.into()),
+            duration: None,
+            live: false,
+        };
+        let ok = check_found_all(
+            &config,
+            vec![
+                track("http://8.8.8.8/1"),
+                track("http://8.8.8.8/2"),
+            ],
+        )
+        .await;
+        assert!(ok.is_ok());
+        let bad = check_found_all(
+            &config,
+            vec![
+                track("http://8.8.8.8/1"),
+                track("http://127.0.0.1:8080/internal"),
+            ],
+        )
+        .await;
+        assert_eq!(bad, Err("local".into()));
     }
 
     #[test]

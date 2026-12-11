@@ -13,8 +13,12 @@ pub struct AdminOverview {
     pub users: u64,
     /// People online right now.
     pub online_users: u64,
-    /// Guilds.
+    /// Guilds, review communities left out (ADR-160).
     pub guilds: u64,
+    /// Review communities (owned by a review account, ADR-160), counted
+    /// apart; `0` from servers before them.
+    #[serde(default)]
+    pub review_guilds: u64,
     /// Messages, DMs included.
     pub messages: u64,
     /// Uploaded files.
@@ -100,6 +104,20 @@ pub struct AdminGuild {
     pub file_bytes: u64,
     /// When it was created.
     pub created_at: Timestamp,
+    /// Its owner is a review account (ADR-160); listed only when asked
+    /// for with `includeReview`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review: bool,
+}
+
+/// Query of `GET /v1/admin/guilds`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminGuildsQuery {
+    /// Also list review communities (ADR-160); they are left out by
+    /// default.
+    #[serde(default)]
+    pub include_review: Option<bool>,
 }
 
 /// `PATCH /v1/admin/guilds/{guild}`: changes a guild's plan → [`AdminGuild`].

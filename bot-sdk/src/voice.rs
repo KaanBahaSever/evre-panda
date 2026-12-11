@@ -308,6 +308,10 @@ impl VoiceConnection {
                     self_mute: false,
                     self_deaf: !options.listen,
                     replace_other_device: false,
+                    // Bots cannot be in a direct room (ADR-159): the server
+                    // answers `40310` `DirectVoiceNoBots`, logged by the
+                    // caller like any refused join.
+                    direct: false,
                 },
             )
             .await?;
@@ -564,6 +568,7 @@ mod tests {
             force_push_to_talk: false,
             max_music_bitrate_kbps: music,
             can_publish_camera: false,
+            can_stream_p2p: false,
         }
     }
 

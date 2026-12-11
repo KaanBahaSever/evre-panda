@@ -1,15 +1,24 @@
-//! Effective entitlements of a guild and the checks that enforce them.
+//! Effective entitlements of a person or a guild and the checks that
+//! enforce them.
 
+use crate::OPUS_MAX_BITRATE_KBPS;
 use crate::limit::{Limit, LimitError, LimitKey, LimitValue};
 use crate::overrides::{AddOn, AddOns, Overrides};
 use crate::plan::PlanId;
 use crate::stream::{StreamLimit, StreamQuality, StreamResolution};
+use crate::tier::TierId;
 
-/// The limits that apply to one guild.
+/// The limits that apply to one person or one guild (ADR-142, ADR-146).
 ///
-/// Build it with [`Entitlements::resolve`] (or start from
-/// [`PlanId::entitlements`]) and enforce it with the `check_*` methods. Count
-/// checks take the total *after* the operation, e.g. `current + 1` for a join.
+/// A person's are built with [`Entitlements::for_tier`], a guild's with
+/// [`Entitlements::for_guild`]; both are enforced with the `check_*`
+/// methods. Fields marked "personal" follow the person who acts (their
+/// plan); the others are a guild's and come from the standard community
+/// and the operator's exceptions for that guild, never from anyone's plan.
+/// In a person's value the guild fields are the standard community's, in a
+/// guild's the personal fields are the free plan's; neither is read. Count
+/// checks take the total *after* the operation, e.g. `current + 1` for a
+/// join.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Entitlements {
     /// Members in the guild.
@@ -22,13 +31,16 @@ pub struct Entitlements {
     pub max_music_bitrate_kbps: u32,
     /// Customer-run bots in the guild.
     pub max_bots: Limit,
-    /// Highest screen share qualities.
+    /// Personal: highest screen share qualities of the streamer.
     pub max_stream: StreamLimit,
     /// Screen shares running in the guild at the same time.
     pub max_concurrent_streams: Limit,
-    /// Size of a single uploaded file (bytes).
+    /// Personal: viewers of one of the person's screen shares at the same
+    /// time.
+    pub max_stream_viewers: Limit,
+    /// Personal: size of a single uploaded file (bytes).
     pub max_file_size_bytes: Limit,
-    /// Total stored attachment bytes for the guild.
+    /// Personal: total stored attachment bytes of the uploader.
     pub storage_quota_bytes: Limit,
     /// Custom emoji in the guild.
     pub custom_emoji_slots: Limit,
@@ -36,12 +48,123 @@ pub struct Entitlements {
     pub audit_log_retention_days: Limit,
     /// Whether the guild may set a vanity invite.
     pub vanity_invite: bool,
-    /// Highest quality of a phone camera companion's video (ADR-076);
-    /// `720p30` on every plan for now.
+    /// Whether the guild may have a banner (cover image, ADR-118). Without
+    /// it the clients show the theme colour; a stored banner is kept but
+    /// not shown until the plan allows it again.
+    pub guild_banner: bool,
+    /// Personal: whether the person may have messages translated
+    /// automatically (ADR-140), with Dolunay.
+    pub translation: bool,
+    /// Personal: highest quality of a camera's video (ADR-076); `720p30`
+    /// on every plan for now.
     pub max_camera: StreamQuality,
+    /// Personal: whether the person may share HD image originals
+    /// (ADR-127), with Dolunay.
+    pub hd_media: bool,
+    /// Personal: whether the person may set a profile banner, with
+    /// Dolunay. A stored banner is kept either way.
+    pub profile_banner: bool,
+    /// Personal: whether the person may set a per-server avatar and banner
+    /// (ADR-131), with Dolunay. Per-server nicknames are free.
+    pub guild_profile: bool,
+    /// Personal: whether the person may set their own tag in a guild
+    /// (ADR-147), on every plan by default so the operator can lock it to
+    /// Dolunay from the panel without a release.
+    pub member_tag: bool,
+    /// Personal: whether the person may use a guild's custom emoji outside
+    /// that guild (other guilds, DMs; ADR-148), like Discord Nitro: with
+    /// Dolunay. Every member uses their guild's own emoji there for free.
+    pub external_emoji: bool,
+    /// Personal: whether the person may share a screen through the server
+    /// (the SFU, ADR-150), with Dolunay. Everyone may share directly (P2P),
+    /// which no plan limits; `max_stream` and `max_stream_viewers` apply to
+    /// server shares only.
+    pub server_stream: bool,
+    /// Personal: guilds the person may own.
+    pub max_owned_guilds: Limit,
+    /// Whether the guild's tag may be styled beyond its text and one colour
+    /// (ADR-143); on in the standard community (ADR-146).
+    pub tag_styling: bool,
+    /// Personal: whether the person may pick a decorative background pattern
+    /// on their member-list row (ADR-182), with Dolunay.
+    pub card_pattern: bool,
 }
 
 impl Entitlements {
+    /// The standard community's code defaults (ADR-146): every guild's
+    /// limits unless the operator set an exception for it. They are safety
+    /// margins against abuse, not product limits; the voice bitrate is the
+    /// Opus maximum. The personal fields are the free plan's and unused.
+    #[must_use]
+    pub fn standard_community() -> Self {
+        Self {
+            max_members: Limit::Max(5_000),
+            max_concurrent_voice: Limit::Max(250),
+            max_voice_bitrate_kbps: OPUS_MAX_BITRATE_KBPS,
+            max_music_bitrate_kbps: 256,
+            max_bots: Limit::Max(10),
+            max_concurrent_streams: Limit::Max(10),
+            custom_emoji_slots: Limit::Max(100),
+            audit_log_retention_days: Limit::Max(90),
+            // Kept for the community levels of later (Destek).
+            vanity_invite: false,
+            guild_banner: false,
+            tag_styling: true,
+            // Unused for a guild: the free plan's.
+            max_stream: StreamLimit::new(StreamQuality::new(StreamResolution::P720, 30)),
+            max_stream_viewers: Limit::Max(5),
+            max_file_size_bytes: Limit::Max(25 * crate::MIB),
+            storage_quota_bytes: Limit::Max(crate::GIB),
+            translation: false,
+            max_camera: StreamQuality::new(StreamResolution::P720, 30),
+            hd_media: false,
+            profile_banner: false,
+            guild_profile: false,
+            member_tag: true,
+            external_emoji: false,
+            server_stream: false,
+            max_owned_guilds: Limit::Max(10),
+            card_pattern: false,
+        }
+    }
+
+    /// A person's effective entitlements (ADR-142): the plan's code
+    /// defaults, then the operator's values for the plan (`tier_row`, the
+    /// `tiers` table), then the person's own exceptions (`personal`). Only
+    /// the personal keys of either are read.
+    #[must_use]
+    pub fn for_tier(tier: TierId, tier_row: &Overrides, personal: &Overrides) -> Self {
+        tier.entitlements()
+            .with_overrides(&tier_row.only(true))
+            .with_overrides(&personal.only(true))
+    }
+
+    /// A guild's effective entitlements (ADR-146): the standard
+    /// community's code defaults, then the operator's standard row
+    /// (`standard`), then the operator's exceptions for this guild
+    /// (`exceptions`). Only the guild keys of either are read; no person's
+    /// plan is involved.
+    #[must_use]
+    pub fn for_guild(standard: &Overrides, exceptions: &Overrides) -> Self {
+        Self::standard_community()
+            .with_overrides(&standard.only(false))
+            .with_overrides(&exceptions.only(false))
+    }
+
+    /// The personal keys as a full set ([`Overrides`] with every personal
+    /// field set): a plan's limits on the wire and in the `tiers` table.
+    #[must_use]
+    pub fn personal_limits(&self) -> Overrides {
+        self.to_overrides().only(true)
+    }
+
+    /// The guild keys as a full set: a guild's limits on the wire and the
+    /// standard community's row.
+    #[must_use]
+    pub fn community_limits(&self) -> Overrides {
+        self.to_overrides().only(false)
+    }
+
     /// Effective entitlements: plan base values, then `overrides` (which
     /// replace values), then `add_ons` (which add on top).
     #[must_use]
@@ -96,8 +219,61 @@ impl Entitlements {
             overrides.audit_log_retention_days.as_ref(),
         );
         set(&mut self.vanity_invite, overrides.vanity_invite.as_ref());
+        set(&mut self.guild_banner, overrides.guild_banner.as_ref());
+        set(&mut self.translation, overrides.translation.as_ref());
         set(&mut self.max_camera, overrides.max_camera.as_ref());
+        set(
+            &mut self.max_stream_viewers,
+            overrides.max_stream_viewers.as_ref(),
+        );
+        set(&mut self.hd_media, overrides.hd_media.as_ref());
+        set(&mut self.profile_banner, overrides.profile_banner.as_ref());
+        set(&mut self.guild_profile, overrides.guild_profile.as_ref());
+        set(&mut self.member_tag, overrides.member_tag.as_ref());
+        set(&mut self.external_emoji, overrides.external_emoji.as_ref());
+        set(&mut self.server_stream, overrides.server_stream.as_ref());
+        set(
+            &mut self.max_owned_guilds,
+            overrides.max_owned_guilds.as_ref(),
+        );
+        set(&mut self.tag_styling, overrides.tag_styling.as_ref());
+        set(&mut self.card_pattern, overrides.card_pattern.as_ref());
         self
+    }
+
+    /// The value of a switch key, `None` for keys that are not switches.
+    #[must_use]
+    pub const fn flag(&self, key: LimitKey) -> Option<bool> {
+        Some(match key {
+            LimitKey::VanityInvite => self.vanity_invite,
+            LimitKey::GuildBanner => self.guild_banner,
+            LimitKey::Translation => self.translation,
+            LimitKey::HdMedia => self.hd_media,
+            LimitKey::ProfileBanner => self.profile_banner,
+            LimitKey::GuildProfile => self.guild_profile,
+            LimitKey::MemberTag => self.member_tag,
+            LimitKey::ExternalEmoji => self.external_emoji,
+            LimitKey::ServerStream => self.server_stream,
+            LimitKey::TagStyling => self.tag_styling,
+            LimitKey::CardPattern => self.card_pattern,
+            _ => return None,
+        })
+    }
+
+    /// Checks the number of guilds the person owns after creating one.
+    pub fn check_owned_guilds(&self, total: u64) -> Result<(), LimitError> {
+        self.max_owned_guilds.check(LimitKey::MaxOwnedGuilds, total)
+    }
+
+    /// Checks the number of viewers of one stream after one more joins.
+    pub fn check_stream_viewers(&self, total: u64) -> Result<(), LimitError> {
+        self.max_stream_viewers
+            .check(LimitKey::MaxStreamViewers, total)
+    }
+
+    /// Checks a switch key (`vanity_invite`, `hd_media`, …).
+    pub fn check_flag(&self, key: LimitKey) -> Result<(), LimitError> {
+        check_flag(key, self.flag(key).unwrap_or(false))
     }
 
     /// Adds purchased add-on packs. Unlimited values stay unlimited.
@@ -197,15 +373,29 @@ impl Entitlements {
 
     /// Checks whether the guild may set a vanity invite.
     pub fn check_vanity_invite(&self) -> Result<(), LimitError> {
-        if self.vanity_invite {
-            Ok(())
-        } else {
-            Err(LimitError {
-                key: LimitKey::VanityInvite,
-                limit: LimitValue::Flag(false),
-                requested: LimitValue::Flag(true),
-            })
-        }
+        check_flag(LimitKey::VanityInvite, self.vanity_invite)
+    }
+
+    /// Checks whether the guild may set a banner (ADR-118).
+    pub fn check_guild_banner(&self) -> Result<(), LimitError> {
+        check_flag(LimitKey::GuildBanner, self.guild_banner)
+    }
+
+    /// Checks whether the guild's messages may be translated (ADR-140).
+    pub fn check_translation(&self) -> Result<(), LimitError> {
+        check_flag(LimitKey::Translation, self.translation)
+    }
+}
+
+fn check_flag(key: LimitKey, enabled: bool) -> Result<(), LimitError> {
+    if enabled {
+        Ok(())
+    } else {
+        Err(LimitError {
+            key,
+            limit: LimitValue::Flag(false),
+            requested: LimitValue::Flag(true),
+        })
     }
 }
 
@@ -240,7 +430,8 @@ mod tests {
         }
     }
 
-    /// One row of the §12.1 table.
+    /// One row of the tier table (§12.2, defaults of 2026-11-11), by the
+    /// plan of before ADR-142 with the same row.
     struct Row {
         plan: PlanId,
         members: Limit,
@@ -255,6 +446,7 @@ mod tests {
         emoji: Limit,
         audit_days: Limit,
         vanity: bool,
+        banner: bool,
     }
 
     fn table() -> Vec<Row> {
@@ -263,8 +455,8 @@ mod tests {
         vec![
             Row {
                 plan: PlanId::Free,
-                members: Max(10),
-                voice: Max(4),
+                members: Max(25),
+                voice: Max(10),
                 voice_kbps: 64,
                 bots: Max(0),
                 music_kbps: 0,
@@ -275,6 +467,7 @@ mod tests {
                 emoji: Max(10),
                 audit_days: Max(7),
                 vanity: false,
+                banner: false,
             },
             Row {
                 plan: PlanId::Standard,
@@ -286,10 +479,11 @@ mod tests {
                 stream: StreamLimit::new(q(P1080, 60)),
                 streams: Max(2),
                 file: Max(25 * MIB),
-                storage: Max(2 * GIB),
+                storage: Max(GIB),
                 emoji: Max(50),
                 audit_days: Max(30),
                 vanity: false,
+                banner: false,
             },
             Row {
                 plan: PlanId::Pro,
@@ -301,10 +495,11 @@ mod tests {
                 stream: StreamLimit::new(q(P1440, 60)),
                 streams: Max(5),
                 file: Max(50 * MIB),
-                storage: Max(10 * GIB),
+                storage: Max(3 * GIB),
                 emoji: Max(150),
                 audit_days: Max(90),
                 vanity: true,
+                banner: true,
             },
             Row {
                 plan: PlanId::Community,
@@ -313,13 +508,14 @@ mod tests {
                 voice_kbps: 256,
                 bots: Max(25),
                 music_kbps: 256,
-                stream: StreamLimit::new(q(P1440, 60)).or(q(P2160, 30)),
+                stream: StreamLimit::new(q(P1440, 60)),
                 streams: Max(10),
                 file: Max(100 * MIB),
-                storage: Max(25 * GIB),
+                storage: Max(10 * GIB),
                 emoji: Max(300),
                 audit_days: Max(365),
                 vanity: true,
+                banner: true,
             },
             Row {
                 plan: PlanId::Internal,
@@ -335,6 +531,7 @@ mod tests {
                 emoji: Unlimited,
                 audit_days: Unlimited,
                 vanity: true,
+                banner: true,
             },
         ]
     }
@@ -359,6 +556,7 @@ mod tests {
             assert_eq!(e.custom_emoji_slots, row.emoji, "{name} emoji");
             assert_eq!(e.audit_log_retention_days, row.audit_days, "{name} audit");
             assert_eq!(e.vanity_invite, row.vanity, "{name} vanity");
+            assert_eq!(e.guild_banner, row.banner, "{name} banner");
         }
     }
 
@@ -440,8 +638,7 @@ mod tests {
             (PlanId::Pro, P1440, 60, None),
             (PlanId::Pro, P2160, 30, Some(MaxStreamResolution)),
             (PlanId::Community, P1440, 60, None),
-            (PlanId::Community, P2160, 30, None),
-            (PlanId::Community, P2160, 60, Some(MaxStreamFps)),
+            (PlanId::Community, P2160, 30, Some(MaxStreamResolution)),
             (PlanId::Community, Source, 30, Some(MaxStreamResolution)),
             (PlanId::Internal, P2160, 60, None),
             (PlanId::Internal, Source, 60, None),
@@ -498,6 +695,48 @@ mod tests {
                 requested: LimitValue::Flag(true),
             })
         );
+    }
+
+    #[test]
+    fn guild_banner_only_on_pro_and_above() {
+        for row in table() {
+            let result = row.plan.entitlements().check_guild_banner();
+            assert_eq!(result.is_ok(), row.banner, "{}", row.plan);
+        }
+        for plan in [PlanId::Free, PlanId::Standard] {
+            assert_eq!(
+                plan.entitlements().check_guild_banner(),
+                Err(LimitError {
+                    key: LimitKey::GuildBanner,
+                    limit: LimitValue::Flag(false),
+                    requested: LimitValue::Flag(true),
+                }),
+                "{plan}"
+            );
+        }
+    }
+
+    #[test]
+    fn overrides_switch_the_guild_banner() {
+        let on = Overrides {
+            guild_banner: Some(true),
+            ..Overrides::default()
+        };
+        let standard = Entitlements::resolve(PlanId::Standard, &on, &AddOns::default());
+        assert_eq!(standard.check_guild_banner(), Ok(()));
+        let off = Overrides {
+            guild_banner: Some(false),
+            ..Overrides::default()
+        };
+        let pro = Entitlements::resolve(PlanId::Pro, &off, &AddOns::default());
+        assert!(pro.check_guild_banner().is_err());
+        // Add-ons never change it.
+        let add_ons = AddOns {
+            storage_packs: 3,
+            ..AddOns::default()
+        };
+        let free = Entitlements::resolve(PlanId::Free, &Overrides::default(), &add_ons);
+        assert!(!free.guild_banner);
     }
 
     #[test]
@@ -566,7 +805,7 @@ mod tests {
         };
         let e = Entitlements::resolve(PlanId::Standard, &Overrides::default(), &add_ons);
         assert_eq!(e.max_concurrent_voice, Limit::Max(25 + 20));
-        assert_eq!(e.storage_quota_bytes, Limit::Max(2 * GIB + 10 * GIB));
+        assert_eq!(e.storage_quota_bytes, Limit::Max(GIB + 10 * GIB));
         assert_eq!(e.max_concurrent_streams, Limit::Max(2 + 3));
         assert_eq!(e.check_concurrent_voice(45), Ok(()));
         assert!(e.check_concurrent_voice(46).is_err());
@@ -610,7 +849,60 @@ mod tests {
         assert_eq!(free.storage_quota_bytes, Limit::Max(u64::MAX));
         assert_eq!(
             free.max_concurrent_voice,
-            Limit::Max(4 + 10 * u64::from(u32::MAX))
+            Limit::Max(10 + 10 * u64::from(u32::MAX))
+        );
+    }
+
+    #[test]
+    fn the_standard_community_of_adr_146() {
+        use Limit::Max;
+        let e = Entitlements::standard_community();
+        assert_eq!(e.max_members, Max(5_000));
+        assert_eq!(e.max_concurrent_voice, Max(250));
+        assert_eq!(e.max_concurrent_streams, Max(10));
+        assert_eq!(e.max_voice_bitrate_kbps, OPUS_MAX_BITRATE_KBPS);
+        assert_eq!(e.max_bots, Max(10));
+        assert_eq!(e.max_music_bitrate_kbps, 256);
+        assert_eq!(e.custom_emoji_slots, Max(100));
+        assert_eq!(e.audit_log_retention_days, Max(90));
+        assert!(e.tag_styling);
+        assert!(!e.vanity_invite);
+        assert!(!e.guild_banner);
+    }
+
+    #[test]
+    fn a_guild_reads_the_standard_row_then_its_exceptions() {
+        let standard = Overrides {
+            max_members: Some(Limit::Max(1_000)),
+            max_bots: Some(Limit::Max(2)),
+            // A personal key in the standard row is ignored.
+            max_file_size_bytes: Some(Limit::Max(1)),
+            ..Overrides::default()
+        };
+        let exceptions = Overrides {
+            max_bots: Some(Limit::Unlimited),
+            guild_banner: Some(true),
+            hd_media: Some(true),
+            ..Overrides::default()
+        };
+        let plain = Entitlements::for_guild(&standard, &Overrides::default());
+        assert_eq!(plain.max_members, Limit::Max(1_000));
+        assert_eq!(plain.max_bots, Limit::Max(2));
+        assert_eq!(
+            plain.max_file_size_bytes,
+            Entitlements::standard_community().max_file_size_bytes
+        );
+        let special = Entitlements::for_guild(&standard, &exceptions);
+        assert_eq!(special.max_members, Limit::Max(1_000));
+        assert_eq!(special.max_bots, Limit::Unlimited);
+        assert!(special.guild_banner);
+        assert!(!special.hd_media, "personal keys never reach a guild");
+        // A plan's row (all keys) never changes a person's guild keys.
+        let row = PlanId::Internal.entitlements().to_overrides();
+        let mine = Entitlements::for_tier(TierId::Efsane, &row, &Overrides::default());
+        assert_eq!(
+            mine.community_limits(),
+            Entitlements::standard_community().community_limits()
         );
     }
 }

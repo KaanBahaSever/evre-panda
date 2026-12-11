@@ -107,6 +107,7 @@ mod interaction;
 pub mod rest;
 #[cfg(feature = "voice")]
 pub mod voice;
+pub mod webhook;
 
 pub use cache::{Cache, shown_name};
 pub use client::{Bot, BotEvent, ConnectOptions, Events, mention};

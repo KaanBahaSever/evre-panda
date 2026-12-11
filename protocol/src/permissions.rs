@@ -67,6 +67,24 @@ bitflags::bitflags! {
         const VIEW_AUDIT_LOG = 1 << 23;
         /// Every permission everywhere; bypasses channel overwrites.
         const ADMINISTRATOR = 1 << 24;
+        /// Clear other members' per-server profiles (nickname, avatar and
+        /// banner; ADR-131), below one's own rank.
+        const MANAGE_NICKNAMES = 1 << 25;
+        /// Create, edit, rotate and delete a channel's incoming webhooks and
+        /// post or edit their messages from the app (ADR-138). Guild-only;
+        /// in no default role. (Bit 22, `MANAGE_WEBHOOKS_AND_BOTS`, was
+        /// reserved before and is still unused: bots need `MANAGE_GUILD`.)
+        const MANAGE_WEBHOOKS = 1 << 26;
+        /// Set one's own tag in the guild (ADR-147), like Discord's Change
+        /// Nickname: guild-only, in `@everyone` by default. The guild's
+        /// "Üyeler kendi etiketini koyabilir" switch must be on too; clearing
+        /// someone else's is `MANAGE_NICKNAMES`.
+        const CHANGE_TAG = 1 << 27;
+        /// Upload, rename and delete the guild's custom emoji (ADR-148),
+        /// like Discord's Manage Expressions: guild-only, in no default
+        /// role (migration 073 gives it to the roles that had
+        /// `MANAGE_GUILD`, which managed the guild's images before).
+        const MANAGE_EXPRESSIONS = 1 << 28;
     }
 }
 
@@ -91,7 +109,11 @@ impl Permissions {
         .union(Self::BAN_MEMBERS)
         .union(Self::MANAGE_WEBHOOKS_AND_BOTS)
         .union(Self::VIEW_AUDIT_LOG)
-        .union(Self::ADMINISTRATOR);
+        .union(Self::ADMINISTRATOR)
+        .union(Self::MANAGE_NICKNAMES)
+        .union(Self::MANAGE_WEBHOOKS)
+        .union(Self::CHANGE_TAG)
+        .union(Self::MANAGE_EXPRESSIONS);
 
     /// Permissions that channel overwrites may grant or revoke.
     pub const CHANNEL_SCOPED: Self = Self::all().difference(Self::GUILD_ONLY);
@@ -147,11 +169,15 @@ mod tests {
             (Permissions::MANAGE_WEBHOOKS_AND_BOTS, 22),
             (Permissions::VIEW_AUDIT_LOG, 23),
             (Permissions::ADMINISTRATOR, 24),
+            (Permissions::MANAGE_NICKNAMES, 25),
+            (Permissions::MANAGE_WEBHOOKS, 26),
+            (Permissions::CHANGE_TAG, 27),
+            (Permissions::MANAGE_EXPRESSIONS, 28),
         ];
         for (flag, bit) in expected {
             assert_eq!(flag.bits(), 1 << bit, "{flag:?}");
         }
-        assert_eq!(Permissions::all().bits(), (1 << 25) - 1);
+        assert_eq!(Permissions::all().bits(), (1 << 29) - 1);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use entitlements::PlanId;
+use entitlements::{Overrides, PlanId};
 use serde::{Deserialize, Serialize};
 
 use crate::locale::Locale;
@@ -134,7 +134,12 @@ pub struct Guild {
     pub name: String,
     /// The owner, who bypasses every permission check.
     pub owner_id: Snowflake,
-    /// The guild's subscription plan.
+    /// The per-guild plan of before ADR-142, only for the released clients
+    /// that read it (ADR-146): `internal` for a guild with the operator's
+    /// unlimited exception (our own), `free` for every other, so those
+    /// clients never offer more than a free person may do. New clients
+    /// read [`Self::limits`] and the standard community
+    /// (`MyEntitlements.community`) instead.
     pub plan: PlanId,
     /// Content hash of the guild icon ([`Self::icon_path`]); `None` shows
     /// the name's initials.
@@ -158,6 +163,55 @@ pub struct Guild {
     /// when the guild is first listed without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locale: Option<Locale>,
+    /// The guild's effective limits (ADR-146; the guild keys, every one)
+    /// when the operator set an exception for it. Left out for a standard
+    /// community, whose limits are `MyEntitlements.community`. No person's
+    /// plan is involved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Overrides>,
+    /// The guild's tag that members may wear (ADR-143); set with `PUT
+    /// /v1/guilds/{guild}/tag`. Older servers never send it; one that does
+    /// not decode is dropped.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::model::tag::lenient"
+    )]
+    pub tag: Option<super::GuildTag>,
+    /// "Üyeler kendi etiketini koyabilir" (ADR-147): members with
+    /// `CHANGE_TAG` may set their own tag here ([`Member::tag`](crate::Member::tag)).
+    /// On by default; sent only when off (older servers never send it, and
+    /// have no member tags). Turning it off removes every member's tag;
+    /// clients drop the guild's member tags when they see it off.
+    #[serde(
+        default = "crate::serde_util::yes",
+        skip_serializing_if = "crate::serde_util::is_true"
+    )]
+    pub member_tags: bool,
+    /// System / welcome messages channel (ADR-179): receives automatic join
+    /// welcome messages (when [`Self::welcome_messages`] is on) and optional
+    /// level-up announcements (when [`Self::level_up_messages`] is on). `None`
+    /// disables system channel posts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_channel_id: Option<Snowflake>,
+    /// Whether new member joins post a welcome message in
+    /// [`Self::system_channel_id`] (ADR-179). On by default.
+    #[serde(
+        default = "crate::serde_util::yes",
+        skip_serializing_if = "crate::serde_util::is_true"
+    )]
+    pub welcome_messages: bool,
+    /// Whether community XP, levels and activity leaderboards are enabled
+    /// (ADR-180). On by default.
+    #[serde(
+        default = "crate::serde_util::yes",
+        skip_serializing_if = "crate::serde_util::is_true"
+    )]
+    pub levels_enabled: bool,
+    /// Whether level-up announcements are posted in
+    /// [`Self::system_channel_id`] (ADR-180). Off by default to avoid noise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub level_up_messages: bool,
 }
 
 impl Guild {

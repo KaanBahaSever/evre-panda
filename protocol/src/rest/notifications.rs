@@ -41,7 +41,7 @@ pub const MAX_DM_ENTRIES: usize = 1000;
 pub enum NotificationLevel {
     /// Every message.
     All,
-    /// Only mentions of me and replies to me.
+    /// Only mentions of me, replies to me and reactions to my messages.
     Mentions,
     /// Nothing, mentions included.
     None,
@@ -297,6 +297,9 @@ pub enum NotificationKind {
     FriendRequest,
     /// The guild owner wakes me up ("Uyandır").
     Nudge,
+    /// Someone reacted to one of my messages (ADR-109). Personal like a
+    /// reply: it notifies at the levels `all` and `mentions`.
+    Reaction,
 }
 
 /// The per-type switches of [`GlobalNotificationSettings::types`].
@@ -321,6 +324,10 @@ pub struct NotificationTypes {
     /// Uyandır.
     #[serde(default = "yes")]
     pub nudge: bool,
+    /// Reactions to my messages (ADR-109; absent in settings stored before
+    /// it: on).
+    #[serde(default = "yes")]
+    pub reaction: bool,
 }
 
 impl Default for NotificationTypes {
@@ -332,6 +339,7 @@ impl Default for NotificationTypes {
             dm: true,
             friend_request: true,
             nudge: true,
+            reaction: true,
         }
     }
 }
@@ -347,6 +355,7 @@ impl NotificationTypes {
             NotificationKind::Dm => self.dm,
             NotificationKind::FriendRequest => self.friend_request,
             NotificationKind::Nudge => self.nudge,
+            NotificationKind::Reaction => self.reaction,
         }
     }
 }
@@ -378,6 +387,14 @@ pub struct GlobalNotificationSettings {
     /// its own switch).
     #[serde(default = "yes")]
     pub quiet_when_dnd: bool,
+    /// "Bilgisayardayken telefona bildirim gönderme" (ADR-170): while the
+    /// person uses Evre on a computer (a connected session there that is
+    /// not idle), the server holds the pushes to their phones and tablets,
+    /// so nothing rings twice. Read by the server's push dispatcher only;
+    /// it never changes what a computer shows. Absent in settings stored
+    /// before it: on.
+    #[serde(default = "yes")]
+    pub quiet_phone_on_desktop: bool,
 }
 
 impl Default for GlobalNotificationSettings {
@@ -389,6 +406,7 @@ impl Default for GlobalNotificationSettings {
             previews: true,
             sound: true,
             quiet_when_dnd: true,
+            quiet_phone_on_desktop: true,
         }
     }
 }
@@ -608,9 +626,12 @@ impl NotificationSettings {
             let quiet = do_not_disturb && global.quiet_when_dnd && *kind != NotificationKind::Nudge;
             let by_level = match level {
                 NotificationLevel::All | NotificationLevel::Inherit => true,
-                NotificationLevel::Mentions => {
-                    matches!(kind, NotificationKind::Mention | NotificationKind::Reply)
-                }
+                NotificationLevel::Mentions => matches!(
+                    kind,
+                    NotificationKind::Mention
+                        | NotificationKind::Reply
+                        | NotificationKind::Reaction
+                ),
                 NotificationLevel::None => false,
             };
             !quiet && by_level && global.types.allows(*kind)
@@ -721,6 +742,9 @@ pub struct GlobalNotificationPatch {
     /// [`GlobalNotificationSettings::quiet_when_dnd`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_when_dnd: Option<bool>,
+    /// [`GlobalNotificationSettings::quiet_phone_on_desktop`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_phone_on_desktop: Option<bool>,
 }
 
 impl GlobalNotificationPatch {
@@ -735,6 +759,10 @@ impl GlobalNotificationPatch {
         set(&mut global.previews, self.previews);
         set(&mut global.sound, self.sound);
         set(&mut global.quiet_when_dnd, self.quiet_when_dnd);
+        set(
+            &mut global.quiet_phone_on_desktop,
+            self.quiet_phone_on_desktop,
+        );
         if let Some(types) = self.types {
             let t = &mut global.types;
             set(&mut t.message, types.message);
@@ -743,6 +771,7 @@ impl GlobalNotificationPatch {
             set(&mut t.dm, types.dm);
             set(&mut t.friend_request, types.friend_request);
             set(&mut t.nudge, types.nudge);
+            set(&mut t.reaction, types.reaction);
         }
     }
 }
@@ -764,6 +793,8 @@ pub struct NotificationTypesPatch {
     pub friend_request: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nudge: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reaction: Option<bool>,
 }
 
 /// A guild entry of a PATCH.
@@ -958,6 +989,86 @@ pub mod text {
         }
     }
 
+    /// [`NEW_REACTION`] in `locale`.
+    #[must_use]
+    pub const fn new_reaction_in(locale: Locale) -> &'static str {
+        match locale {
+            Locale::Tr => NEW_REACTION,
+            Locale::En => "New reaction to your message",
+            Locale::De => "Neue Reaktion auf deine Nachricht",
+            Locale::Fr => "Nouvelle réaction à ton message",
+            Locale::Es => "Nueva reacción a tu mensaje",
+        }
+    }
+
+    /// One person reacted (ADR-109): "Emre mesajına 😂 ile tepki verdi".
+    #[must_use]
+    pub fn reaction_body_in(locale: Locale, name: &str, emoji: &str) -> String {
+        let name = clean(name);
+        let emoji = clean(emoji);
+        match locale {
+            Locale::Tr => format!("{name} mesajına {emoji} ile tepki verdi"),
+            Locale::En => format!("{name} reacted {emoji} to your message"),
+            Locale::De => format!("{name} hat mit {emoji} auf deine Nachricht reagiert"),
+            Locale::Fr => format!("{name} a réagi {emoji} à ton message"),
+            Locale::Es => format!("{name} reaccionó con {emoji} a tu mensaje"),
+        }
+    }
+
+    /// `name` and `others` more people reacted since the last notification
+    /// about the message: "Emre ve 3 kişi daha mesajına tepki verdi".
+    /// `others == 0` is [`reaction_body_in`] with `emoji`.
+    #[must_use]
+    pub fn reactions_body_in(locale: Locale, name: &str, emoji: &str, others: usize) -> String {
+        if others == 0 {
+            return reaction_body_in(locale, name, emoji);
+        }
+        let name = clean(name);
+        let one = others == 1;
+        match locale {
+            Locale::Tr => format!("{name} ve {others} kişi daha mesajına tepki verdi"),
+            Locale::En if one => format!("{name} and 1 other reacted to your message"),
+            Locale::En => format!("{name} and {others} others reacted to your message"),
+            Locale::De if one => {
+                format!("{name} und 1 weitere Person haben auf deine Nachricht reagiert")
+            }
+            Locale::De => {
+                format!("{name} und {others} weitere Personen haben auf deine Nachricht reagiert")
+            }
+            Locale::Fr if one => format!("{name} et 1 autre personne ont réagi à ton message"),
+            Locale::Fr => format!("{name} et {others} autres personnes ont réagi à ton message"),
+            Locale::Es if one => format!("{name} y 1 persona más reaccionaron a tu mensaje"),
+            Locale::Es => format!("{name} y {others} personas más reaccionaron a tu mensaje"),
+        }
+    }
+
+    /// A reaction notification's body: [`reactions_body_in`], or
+    /// [`new_reaction_in`] with previews off.
+    #[must_use]
+    pub fn reaction_notice_in(
+        locale: Locale,
+        previews: bool,
+        name: &str,
+        emoji: &str,
+        others: usize,
+    ) -> String {
+        if previews {
+            reactions_body_in(locale, name, emoji, others)
+        } else {
+            new_reaction_in(locale).to_owned()
+        }
+    }
+
+    /// The group (Android tag, iOS thread, toast tag, push collapse key) of
+    /// the reactions to one message: a burst updates one notification and
+    /// never replaces the channel's message notification.
+    #[must_use]
+    pub fn reaction_group(message_id: Snowflake) -> String {
+        format!("reaction-{message_id}")
+    }
+
+    /// The body of a reaction notification with previews off.
+    pub const NEW_REACTION: &str = "Mesajına yeni bir tepki geldi";
     /// The body with previews off.
     pub const NEW_MESSAGE: &str = "Yeni mesaj";
     /// The toast when a notification's message was deleted.
@@ -1099,6 +1210,142 @@ pub mod text {
     }
 }
 
+/// How long reactions to one message stay one notification (ADR-109): the
+/// first reaction notifies at once, the ones within the next minute are
+/// held and told together.
+pub const REACTION_WINDOW_MS: u64 = 60_000;
+
+/// Remembered (recipient, message) bursts before ended ones are dropped.
+pub const MAX_REACTION_BURSTS: usize = 50_000;
+
+/// What to do with one reaction to someone's message ([`ReactionBursts::add`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReactionStep {
+    /// Notify now. `others`: how many other people's reactions were held
+    /// since the last notification about the message ("Emre ve 3 kişi").
+    Now {
+        /// Held people other than this reactor.
+        others: usize,
+    },
+    /// Held inside the message's window. `flush_at` (Unix milliseconds) is
+    /// set for the first held reaction of a window: whoever can wait (the
+    /// server's dispatcher) calls [`ReactionBursts::flush`] then. Who cannot
+    /// (a client) leaves them for the next [`ReactionStep::Now`].
+    Held {
+        /// When the window ends, the first time only.
+        flush_at: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct Burst {
+    /// The window ends (Unix milliseconds).
+    until: u64,
+    /// People held in the window, each once, newest last.
+    held: Vec<Snowflake>,
+    /// A flush was announced for this window.
+    flush_due: bool,
+}
+
+/// Collapses reactions to one message into at most one notification per
+/// window and recipient (ADR-109), shared by the server's pushes and core's
+/// local notifications. In memory and bounded ([`MAX_REACTION_BURSTS`]);
+/// forgetting only means one more notification.
+#[derive(Debug, Default)]
+pub struct ReactionBursts {
+    bursts: std::collections::HashMap<(Snowflake, Snowflake), Burst>,
+}
+
+impl ReactionBursts {
+    /// `reactor` reacted to `recipient`'s `message` at `now_ms`.
+    pub fn add(
+        &mut self,
+        recipient: Snowflake,
+        message: Snowflake,
+        reactor: Snowflake,
+        now_ms: u64,
+        window_ms: u64,
+    ) -> ReactionStep {
+        use std::collections::hash_map::Entry;
+        if self.bursts.len() >= MAX_REACTION_BURSTS {
+            self.prune(now_ms);
+        }
+        let fresh = Burst {
+            until: now_ms.saturating_add(window_ms),
+            held: Vec::new(),
+            flush_due: false,
+        };
+        match self.bursts.entry((recipient, message)) {
+            Entry::Vacant(entry) => {
+                entry.insert(fresh);
+                ReactionStep::Now { others: 0 }
+            }
+            Entry::Occupied(mut entry) => {
+                let burst = entry.get_mut();
+                if now_ms < burst.until {
+                    burst.held.retain(|id| *id != reactor);
+                    burst.held.push(reactor);
+                    let first = !burst.flush_due;
+                    burst.flush_due = true;
+                    ReactionStep::Held {
+                        flush_at: first.then_some(burst.until),
+                    }
+                } else {
+                    let others = burst.held.iter().filter(|id| **id != reactor).count();
+                    *burst = fresh;
+                    ReactionStep::Now { others }
+                }
+            }
+        }
+    }
+
+    /// The window of `recipient`'s `message` ended: the people held in it
+    /// (newest last). When there were any, a new window starts at `now_ms`,
+    /// so a steady stream still notifies at most once per window.
+    pub fn flush(
+        &mut self,
+        recipient: Snowflake,
+        message: Snowflake,
+        now_ms: u64,
+        window_ms: u64,
+    ) -> Vec<Snowflake> {
+        let key = (recipient, message);
+        let Some(burst) = self.bursts.get_mut(&key) else {
+            return Vec::new();
+        };
+        let held = std::mem::take(&mut burst.held);
+        burst.flush_due = false;
+        if held.is_empty() {
+            self.bursts.remove(&key);
+        } else {
+            burst.until = now_ms.saturating_add(window_ms);
+        }
+        held
+    }
+
+    /// How many bursts are remembered.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.bursts.len()
+    }
+
+    /// Whether none is.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bursts.is_empty()
+    }
+
+    /// Drops ended windows with nothing held; everything if that is not
+    /// enough.
+    fn prune(&mut self, now_ms: u64) {
+        self.bursts
+            .retain(|_, burst| burst.until > now_ms || !burst.held.is_empty());
+        if self.bursts.len() >= MAX_REACTION_BURSTS {
+            self.bursts.clear();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1174,13 +1421,21 @@ mod tests {
         assert_eq!(settings, NotificationSettings::default());
         let g = settings.global;
         assert!(g.desktop && g.mobile_push && g.previews && g.sound && g.quiet_when_dnd);
+        assert!(g.quiet_phone_on_desktop);
         assert_eq!(g.types, NotificationTypes::default());
         let json = serde_json::to_value(&settings).unwrap();
         assert_eq!(
             json["global"]["types"],
-            serde_json::json!({"message": true, "mention": true, "reply": true, "dm": true, "friendRequest": true, "nudge": true})
+            serde_json::json!({"message": true, "mention": true, "reply": true, "dm": true, "friendRequest": true, "nudge": true, "reaction": true})
         );
+        // Settings stored before reactions notified: the switch is on.
+        let old: NotificationSettings = serde_json::from_value(serde_json::json!({
+            "global": {"types": {"message": false, "nudge": false}}
+        }))
+        .unwrap();
+        assert!(old.global.types.reaction && !old.global.types.message);
         assert_eq!(json["global"]["quietWhenDnd"], true);
+        assert_eq!(json["global"]["quietPhoneOnDesktop"], true);
         assert_eq!(json["guilds"], serde_json::json!({}));
         let level: NotificationLevel = serde_json::from_str(r#""someday""#).unwrap();
         assert_eq!(level, NotificationLevel::Inherit);
@@ -1366,6 +1621,212 @@ mod tests {
         assert_eq!(s.decide(Mobile, &[K::Dm], dm, false, now), Some(K::Dm));
         s.global.mobile_push = false;
         assert_eq!(s.decide(Mobile, &[K::Dm], dm, false, now), None);
+    }
+
+    #[test]
+    fn reactions_notify_at_all_and_mentions_by_their_switch() {
+        use NotificationKind as K;
+        use NotificationSurface::Desktop;
+        let now = at("2026-10-30T10:00:00Z").timestamp();
+        let mut s = NotificationSettings::default();
+        let reaction = &[K::Reaction];
+        let decide =
+            |s: &NotificationSettings, scope, dnd| s.decide(Desktop, reaction, scope, dnd, now);
+        assert_eq!(decide(&s, guild_scope(10), false), Some(K::Reaction));
+        // Personal like a reply: large guilds (`mentions`) still notify.
+        assert_eq!(decide(&s, guild_scope(500), false), Some(K::Reaction));
+        let dm = NotificationScope::Dm { channel_id: id(9) };
+        assert_eq!(decide(&s, dm, false), Some(K::Reaction));
+        // Rahatsız etmeyin, `none`, mutes and the switch silence it.
+        assert_eq!(decide(&s, dm, true), None);
+        s.guilds.entry(id(1)).or_default().level = NotificationLevel::None;
+        assert_eq!(decide(&s, guild_scope(10), false), None);
+        s.guilds.clear();
+        s.guilds.entry(id(1)).or_default().mute_until = Some(MuteUntil::FOREVER);
+        assert_eq!(decide(&s, guild_scope(10), false), None);
+        assert_eq!(decide(&s, dm, false), Some(K::Reaction), "DMs: own mute");
+        s.guilds.clear();
+        s.global.types.reaction = false;
+        assert_eq!(decide(&s, guild_scope(10), false), None);
+        assert_eq!(decide(&s, dm, false), None);
+        // The PATCH carries the switch.
+        let patch: NotificationSettingsPatch =
+            serde_json::from_value(serde_json::json!({"global": {"types": {"reaction": true}}}))
+                .unwrap();
+        s.apply(patch);
+        assert!(s.global.types.reaction);
+    }
+
+    #[test]
+    fn reaction_bursts_notify_once_per_window_and_count_the_held() {
+        let (me, message, other_message) = (id(1), id(100), id(101));
+        let (emre, ali, mert) = (id(2), id(3), id(4));
+        let mut bursts = ReactionBursts::default();
+        const W: u64 = 60_000;
+        assert_eq!(
+            bursts.add(me, message, emre, 0, W),
+            ReactionStep::Now { others: 0 }
+        );
+        // Within the window: held; the first one says when to flush.
+        assert_eq!(
+            bursts.add(me, message, ali, 1_000, W),
+            ReactionStep::Held { flush_at: Some(W) }
+        );
+        assert_eq!(
+            bursts.add(me, message, mert, 2_000, W),
+            ReactionStep::Held { flush_at: None }
+        );
+        assert_eq!(
+            bursts.add(me, message, ali, 3_000, W),
+            ReactionStep::Held { flush_at: None }
+        );
+        // Another message has its own window.
+        assert_eq!(
+            bursts.add(me, other_message, ali, 3_000, W),
+            ReactionStep::Now { others: 0 }
+        );
+        // The server flushes at the window's end: each person once, newest last.
+        assert_eq!(bursts.flush(me, message, W, W), [mert, ali]);
+        // A new window started: still at most one per minute.
+        assert_eq!(
+            bursts.add(me, message, emre, W + 10, W),
+            ReactionStep::Held {
+                flush_at: Some(2 * W)
+            }
+        );
+        assert_eq!(bursts.flush(me, message, 2 * W, W), [emre]);
+        // An empty flush forgets the message.
+        assert!(bursts.flush(me, message, 3 * W, W).is_empty());
+        assert_eq!(bursts.len(), 1);
+        // A client never flushes: the next reaction after the window tells
+        // the held ones with it.
+        let mut client = ReactionBursts::default();
+        client.add(me, message, emre, 0, W);
+        client.add(me, message, ali, 10, W);
+        client.add(me, message, mert, 20, W);
+        assert_eq!(
+            client.add(me, message, ali, W + 1, W),
+            ReactionStep::Now { others: 1 }
+        );
+        assert_eq!(
+            client.add(me, message, emre, 2 * W + 2, W),
+            ReactionStep::Now { others: 0 }
+        );
+    }
+
+    #[test]
+    fn reaction_texts_in_every_locale() {
+        use crate::locale::Locale;
+        assert_eq!(
+            text::reaction_body_in(Locale::Tr, "Emre", "😂"),
+            "Emre mesajına 😂 ile tepki verdi"
+        );
+        assert_eq!(
+            text::reactions_body_in(Locale::Tr, "Emre", "😂", 3),
+            "Emre ve 3 kişi daha mesajına tepki verdi"
+        );
+        assert_eq!(
+            text::reactions_body_in(Locale::En, "Emre", "😂", 1),
+            "Emre and 1 other reacted to your message"
+        );
+        assert_eq!(
+            text::reactions_body_in(Locale::En, "Emre", "😂", 0),
+            "Emre reacted 😂 to your message"
+        );
+        assert_eq!(
+            text::reaction_notice_in(Locale::De, false, "Emre", "😂", 0),
+            "Neue Reaktion auf deine Nachricht"
+        );
+        assert_eq!(text::new_reaction_in(Locale::Tr), text::NEW_REACTION);
+        assert_eq!(text::reaction_group(id(42)), "reaction-42");
+        for locale in Locale::ALL {
+            for others in [0, 1, 4] {
+                let body = text::reactions_body_in(locale, "Ada\u{202E}", "👍", others);
+                assert!(
+                    body.contains("Ada") && !body.contains('\u{202E}'),
+                    "{locale}: {body}"
+                );
+                if others == 0 {
+                    assert!(body.contains('👍'), "{locale}");
+                } else {
+                    assert!(body.contains(&others.to_string()), "{locale}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_phone_stays_quiet_on_a_computer_by_default_and_can_be_turned_off() {
+        // ADR-170: on for everyone, also in settings stored before it.
+        assert!(
+            NotificationSettings::default()
+                .global
+                .quiet_phone_on_desktop
+        );
+        let old: NotificationSettings = serde_json::from_value(serde_json::json!({
+            "global": {"desktop": true, "mobilePush": true, "previews": false,
+                       "sound": true, "quietWhenDnd": false,
+                       "types": {"message": true}}
+        }))
+        .unwrap();
+        assert!(old.global.quiet_phone_on_desktop && !old.global.previews);
+
+        // Off survives the wire both ways.
+        let mut settings = NotificationSettings::default();
+        settings.global.quiet_phone_on_desktop = false;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["global"]["quietPhoneOnDesktop"], false);
+        let back: NotificationSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(back, settings);
+
+        // A PATCH changes it alone; one without it leaves it.
+        let mut settings = NotificationSettings::default();
+        let off: NotificationSettingsPatch = serde_json::from_value(serde_json::json!({
+            "global": {"quietPhoneOnDesktop": false}
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&off).unwrap(),
+            serde_json::json!({"global": {"quietPhoneOnDesktop": false}})
+        );
+        settings.apply(off);
+        assert!(!settings.global.quiet_phone_on_desktop);
+        assert!(settings.global.mobile_push && settings.global.quiet_when_dnd);
+        let other: NotificationSettingsPatch =
+            serde_json::from_value(serde_json::json!({"global": {"sound": false}})).unwrap();
+        assert_eq!(other.global.unwrap().quiet_phone_on_desktop, None);
+        settings.apply(other);
+        assert!(!settings.global.quiet_phone_on_desktop && !settings.global.sound);
+        settings.apply(NotificationSettingsPatch {
+            global: Some(GlobalNotificationPatch {
+                quiet_phone_on_desktop: Some(true),
+                ..GlobalNotificationPatch::default()
+            }),
+            ..NotificationSettingsPatch::default()
+        });
+        assert!(settings.global.quiet_phone_on_desktop);
+
+        // The settings alone never hold anything: whether a computer is in
+        // use is the server's knowledge, so `decide` is the same with it on
+        // and off, on both surfaces.
+        let on = NotificationSettings::default();
+        let mut off = NotificationSettings::default();
+        off.global.quiet_phone_on_desktop = false;
+        let now = Timestamp::from_unix_millis(1_800_000_000_000);
+        for surface in [NotificationSurface::Desktop, NotificationSurface::Mobile] {
+            for settings in [&on, &off] {
+                assert_eq!(
+                    settings.decide(
+                        surface,
+                        &[NotificationKind::Dm],
+                        NotificationScope::Dm { channel_id: id(9) },
+                        false,
+                        now,
+                    ),
+                    Some(NotificationKind::Dm)
+                );
+            }
+        }
     }
 
     #[test]

@@ -4,11 +4,22 @@ use crate::GIB;
 use crate::limit::Limit;
 use crate::stream::{StreamLimit, StreamQuality};
 
-/// Per-guild replacements for plan values (internal plan tweaks, promos).
+/// Replacements for individual entitlement values: a plan's row in the
+/// `tiers` table, the standard community's row, a person's or a guild's
+/// exceptions (`user_entitlement_overrides`, `guild_entitlement_overrides`),
+/// and the JSON form of a set of limits on the wire (ADR-142, ADR-146).
 ///
-/// Every `Some` field replaces the plan's value; `None` keeps it. Overrides
-/// are applied before [`AddOns`], so purchased add-ons always stack on top.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Every `Some` field replaces the value below it; `None` keeps it.
+/// Overrides are applied before [`AddOns`], so purchased add-ons always
+/// stack on top.
+///
+/// The JSON form (see [`crate::document`]) is an object keyed by the field
+/// names below (`snake_case`, the entitlement keys of architecture.md §12):
+/// counts and sizes are numbers or `"unlimited"`, switches are booleans,
+/// `max_stream` is a list of qualities like `["1440p60", "2160p30"]` and
+/// `max_camera` one quality like `"720p30"`. Unknown keys are ignored, so a
+/// newer server's keys do not break an older reader.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Overrides {
     /// Replaces [`Entitlements::max_members`](crate::Entitlements::max_members).
     pub max_members: Option<Limit>,
@@ -24,6 +35,8 @@ pub struct Overrides {
     pub max_stream: Option<StreamLimit>,
     /// Replaces [`Entitlements::max_concurrent_streams`](crate::Entitlements::max_concurrent_streams).
     pub max_concurrent_streams: Option<Limit>,
+    /// Replaces [`Entitlements::max_stream_viewers`](crate::Entitlements::max_stream_viewers).
+    pub max_stream_viewers: Option<Limit>,
     /// Replaces [`Entitlements::max_file_size_bytes`](crate::Entitlements::max_file_size_bytes).
     pub max_file_size_bytes: Option<Limit>,
     /// Replaces [`Entitlements::storage_quota_bytes`](crate::Entitlements::storage_quota_bytes).
@@ -34,8 +47,38 @@ pub struct Overrides {
     pub audit_log_retention_days: Option<Limit>,
     /// Replaces [`Entitlements::vanity_invite`](crate::Entitlements::vanity_invite).
     pub vanity_invite: Option<bool>,
+    /// Replaces [`Entitlements::guild_banner`](crate::Entitlements::guild_banner).
+    pub guild_banner: Option<bool>,
+    /// Replaces [`Entitlements::translation`](crate::Entitlements::translation).
+    pub translation: Option<bool>,
     /// Replaces [`Entitlements::max_camera`](crate::Entitlements::max_camera).
     pub max_camera: Option<StreamQuality>,
+    /// Replaces [`Entitlements::hd_media`](crate::Entitlements::hd_media).
+    pub hd_media: Option<bool>,
+    /// Replaces [`Entitlements::profile_banner`](crate::Entitlements::profile_banner).
+    pub profile_banner: Option<bool>,
+    /// Replaces [`Entitlements::guild_profile`](crate::Entitlements::guild_profile).
+    pub guild_profile: Option<bool>,
+    /// Replaces [`Entitlements::member_tag`](crate::Entitlements::member_tag).
+    pub member_tag: Option<bool>,
+    /// Replaces [`Entitlements::external_emoji`](crate::Entitlements::external_emoji).
+    pub external_emoji: Option<bool>,
+    /// Replaces [`Entitlements::server_stream`](crate::Entitlements::server_stream).
+    pub server_stream: Option<bool>,
+    /// Replaces [`Entitlements::max_owned_guilds`](crate::Entitlements::max_owned_guilds).
+    pub max_owned_guilds: Option<Limit>,
+    /// Replaces [`Entitlements::tag_styling`](crate::Entitlements::tag_styling).
+    pub tag_styling: Option<bool>,
+    /// Replaces [`Entitlements::card_pattern`](crate::Entitlements::card_pattern).
+    pub card_pattern: Option<bool>,
+}
+
+impl Overrides {
+    /// Whether nothing is replaced.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// A purchasable add-on pack (§12.1).
